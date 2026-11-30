@@ -76,9 +76,7 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
+    
 
     buildFeatures {
         compose = true
@@ -154,4 +152,10 @@ dependencies {
 
     // Required by isCoreLibraryDesugaringEnabled above (NewPipeExtractor minSdk<33 requirement).
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.3")
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
