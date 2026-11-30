@@ -1,0 +1,117 @@
+package com.hapiptube.app.data.extractor
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.StreamingService
+import org.schabi.newpipe.extractor.exceptions.ExtractionException
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import org.schabi.newpipe.extractor.stream.Stream
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.VideoStream
+
+/**
+ * Phase 2 POC implementation (Candidate A, D-009 in HapipTube_INSTRUCTIONS.md).
+ *
+ * NewPipe.init(NewPipeDownloaderImpl()) must have already run (HapipTubeApp.onCreate) before
+ * resolve() is called -- this class does not check that itself, by design: initialization is an
+ * app-lifecycle concern, not something every call site should re-verify.
+ */
+class NewPipeExtractorAdapter : MediaExtractorAdapter {
+
+    override suspend fun resolve(url: String): MediaExtractorAdapter.ResolvedMedia =
+        withContext(Dispatchers.IO) {
+            val info: StreamInfo = try {
+                StreamInfo.getInfo(url)
+            } catch (e: ExtractionException) {
+                throw MediaExtractorAdapter.ExtractionFailedException(
+                    "تعذر استخراج بيانات الرابط - المصدر غيّر شكله أو الرابط غير مدعوم", e
+                )
+            }
+            // IOException is deliberately NOT caught here: it propagates as-is so the worker can tell
+            // "network problem, retry later" apart from "this link can never work".
+
+            MediaExtractorAdapter.ResolvedMedia(
+                title = info.name.orEmpty(),
+                durationSeconds = info.duration.takeIf { it > 0 },
+                videoStreams = info.videoStreams.orEmpty().mapNotNull(::toVideoOption),
+                audioStreams = info.audioStreams.orEmpty().mapNotNull(::toAudioOption)
+            )
+        }
+
+    override fun classify(url: String): MediaExtractorAdapter.LinkKind = try {
+        when (NewPipe.getServiceByUrl(url).getLinkTypeByUrl(url)) {
+            StreamingService.LinkType.STREAM -> MediaExtractorAdapter.LinkKind.SINGLE
+            StreamingService.LinkType.PLAYLIST -> MediaExtractorAdapter.LinkKind.PLAYLIST
+            // Channels are not a phase-4 feature (a channel is thousands of items with no clear "download all" meaning).
+            else -> MediaExtractorAdapter.LinkKind.UNSUPPORTED
+        }
+    } catch (e: ExtractionException) {
+        MediaExtractorAdapter.LinkKind.UNSUPPORTED
+    }
+
+    override suspend fun resolvePlaylist(url: String, maxItems: Int): MediaExtractorAdapter.ResolvedPlaylist =
+        withContext(Dispatchers.IO) {
+            try {
+                val info = PlaylistInfo.getInfo(url)
+                val items = ArrayList<MediaExtractorAdapter.PlaylistItem>()
+                fun addAll(list: List<org.schabi.newpipe.extractor.stream.StreamInfoItem>?) {
+                    for (item in list.orEmpty()) {
+                        if (items.size >= maxItems) return
+                        items += MediaExtractorAdapter.PlaylistItem(item.url, item.name.orEmpty())
+                    }
+                }
+                addAll(info.relatedItems)
+
+                val service = NewPipe.getService(info.serviceId)
+                var page = info.nextPage
+                while (page != null && items.size < maxItems) {
+                    val next = PlaylistInfo.getMoreItems(service, url, page)
+                    addAll(next.items)
+                    page = next.nextPage
+                }
+                // Truncated only if there was genuinely more that we chose not to fetch.
+                val truncated = items.size >= maxItems && (page != null || (info.relatedItems?.size ?: 0) > maxItems)
+                MediaExtractorAdapter.ResolvedPlaylist(info.name.orEmpty(), items, truncated)
+            } catch (e: ExtractionException) {
+                throw MediaExtractorAdapter.ExtractionFailedException("تعذر قراءة القائمة - الرابط غير مدعوم أو القائمة خاصة", e)
+            }
+        }
+
+    /**
+     * Only plain progressive HTTP streams with a real URL can be handed to a straight OkHttp
+     * download. DASH/HLS entries carry manifest content (not a file URL) and would download a
+     * playlist/manifest instead of media, so they are skipped here, not "tried and failed" later.
+     */
+    private fun isDirectlyDownloadable(stream: Stream): Boolean =
+        stream.isUrl && stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
+
+    private fun toVideoOption(stream: VideoStream): MediaExtractorAdapter.StreamOption? {
+        if (!isDirectlyDownloadable(stream)) return null
+        val url = stream.content ?: return null
+        return MediaExtractorAdapter.StreamOption(
+            label = stream.resolution.orEmpty().ifBlank { "جودة غير معروفة" },
+            mimeType = stream.format?.mimeType.orEmpty(),
+            approxSizeBytes = null, // NewPipeExtractor does not expose a size without a HEAD probe --
+                                    // left null rather than invented (HapipTube_SKILL.md product rule).
+            streamUrl = url,
+            fileExtension = stream.format?.suffix.orEmpty().ifBlank { "mp4" }
+        )
+    }
+
+    private fun toAudioOption(stream: AudioStream): MediaExtractorAdapter.StreamOption? {
+        if (!isDirectlyDownloadable(stream)) return null
+        val url = stream.content ?: return null
+        val kbps = stream.averageBitrate.takeIf { it > 0 }
+        return MediaExtractorAdapter.StreamOption(
+            label = kbps?.let { "${it}kbps" } ?: "جودة صوت غير معروفة",
+            mimeType = stream.format?.mimeType.orEmpty(),
+            approxSizeBytes = null,
+            streamUrl = url,
+            fileExtension = stream.format?.suffix.orEmpty().ifBlank { "m4a" },
+            bitrateKbps = kbps
+        )
+    }
+}

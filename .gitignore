@@ -1,0 +1,18 @@
+# Build output / IDE
+*.iml
+.gradle/
+build/
+local.properties
+.idea/
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+
+# SECRETS: the release keystore must NEVER enter Git (see CI-CD-SETUP.md and SKILL.md section 7).
+# Losing it, or committing it, is unrecoverable: a different key means installed copies cannot update.
+*.keystore
+*.jks
+keystore.properties
+
+# NOT ignored on purpose: app/schemas/ (Room schema JSON, needed to write migrations)

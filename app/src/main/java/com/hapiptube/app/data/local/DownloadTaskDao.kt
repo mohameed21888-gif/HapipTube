@@ -1,0 +1,37 @@
+package com.hapiptube.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface DownloadTaskDao {
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(task: DownloadTaskEntity): Long
+
+    @Update
+    suspend fun update(task: DownloadTaskEntity)
+
+    @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<DownloadTaskEntity>>
+
+    @Query("SELECT * FROM download_tasks WHERE status NOT IN ('Completed', 'Cancelled')")
+    suspend fun getActive(): List<DownloadTaskEntity>
+
+    /** Atomic: marks the task Cancelled only if it is still unfinished, so a concurrent worker write cannot race a stale copy over it. */
+    @Query("UPDATE download_tasks SET status = 'Cancelled', errorCode = NULL, updatedAt = :now WHERE id = :id AND status NOT IN ('Completed', 'Cancelled')")
+    suspend fun cancelIfActive(id: Long, now: Long): Int
+
+    @Query("SELECT * FROM download_tasks WHERE id = :id")
+    suspend fun getById(id: Long): DownloadTaskEntity?
+
+    @Query("DELETE FROM download_tasks WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM download_tasks WHERE status IN ('Completed', 'Cancelled', 'Failed')")
+    suspend fun clearFinished()
+}

@@ -1,0 +1,22 @@
+# D-012: watch every Gradle dependency/plugin (+ the Gradle wrapper itself) and the Actions used by CI.
+version: 2
+updates:
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 10
+    groups:
+      # Kotlin, its Compose plugin and KSP are version-locked to each other (KSP "2.1.0-1.0.29" only
+      # works with Kotlin 2.1.0). Bumped separately, each PR would fail the build and block the others,
+      # so they travel as ONE pull request.
+      kotlin-toolchain:
+        patterns:
+          - "org.jetbrains.kotlin.*"   # plugins: kotlin.android, kotlin.plugin.compose
+          - "org.jetbrains.kotlin:*"   # kotlin stdlib/gradle-plugin artifacts (NOT kotlinx-*, which stay auto-mergeable)
+          - "com.google.devtools.ksp*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"

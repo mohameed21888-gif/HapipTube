@@ -1,0 +1,64 @@
+# Required status check for every pull request (Branch protection -> "assemble-debug", see CI-CD-SETUP.md).
+# Nothing reaches main, automatically or by hand, without this passing.
+name: Build check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  assemble-debug:
+    name: assemble-debug
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: true
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      # TAndroidLame (MP3 encoder, D-010) is unmaintained since 2017 and ships a native .so. The build
+      # uses an arm64-v8a-only ABI split, so if that .so were not built for arm64 the app would compile
+      # fine and then crash with UnsatisfiedLinkError the first time someone extracts an MP3.
+      - name: Check native MP3 encoder is packaged for arm64-v8a
+        run: |
+          apk="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          echo "Inspecting: $apk"
+          if ! unzip -l "$apk" | grep -q 'lib/arm64-v8a/libandroidlame.so'; then
+            echo "::error::libandroidlame.so is missing for arm64-v8a. MP3 extraction would crash at runtime. See TRACKING.md (TAndroidLame risk)."
+            unzip -l "$apk" | grep '\.so' || true
+            exit 1
+          fi
+
+      # Informational only: Android 15+ devices may use 16 KB memory pages, and a native library built
+      # with 4 KB segment alignment (0x1000) cannot be loaded there. Warn, do not block.
+      - name: Check 16 KB page-size alignment (warning only)
+        continue-on-error: true
+        run: |
+          apk="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          unzip -p "$apk" lib/arm64-v8a/libandroidlame.so > /tmp/libandroidlame.so
+          if readelf -lW /tmp/libandroidlame.so | awk '/LOAD/ {print $NF}' | grep -qx '0x1000'; then
+            echo "::warning::libandroidlame.so uses 4 KB alignment; it will not load on 16 KB-page devices."
+          fi
+
+      # Same R8 step a release build runs. Catches a missing proguard rule here, on the pull request,
+      # instead of after merge when release.yml would fail to publish. Needs no signing key.
+      - name: R8 / minify check (release configuration)
+        run: ./gradlew --no-daemon minifyReleaseWithR8

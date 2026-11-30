@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same values as ui/theme/Theme.kt (DeepCharcoal / CopperAccent), placeholders until the UI phase owns the palette. -->
+    <color name="hapiptube_window_background">#FF14141A</color>
+    <color name="ic_launcher_background">#FF14141A</color>
+    <color name="ic_launcher_copper">#FFB87333</color>
+</resources>

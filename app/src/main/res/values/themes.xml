@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose draws the whole UI; this window theme only has to avoid an ActionBar and a white flash
+         before the first frame. Deliberately a framework theme: no AppCompat/Material-Components
+         dependency just for a window background. -->
+    <style name="Theme.HapipTube" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/hapiptube_window_background</item>
+        <item name="android:statusBarColor">@color/hapiptube_window_background</item>
+        <item name="android:navigationBarColor">@color/hapiptube_window_background</item>
+    </style>
+</resources>

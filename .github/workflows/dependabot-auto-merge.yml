@@ -1,0 +1,29 @@
+# D-012: auto-merge ONLY patch/minor Dependabot updates. Anything else (major, unknown, grouped
+# Kotlin toolchain bumps) is deliberately left for one manual "Merge" tap.
+# Auto-merge itself waits for the required build-check to pass (needs Branch protection + "Allow auto-merge").
+name: Dependabot auto-merge
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    steps:
+      - name: Read Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Allow-list, not "not major": an empty/unknown update-type must NOT auto-merge.
+      - name: Enable auto-merge for patch/minor updates
+        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        run: gh pr merge --auto --merge "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
