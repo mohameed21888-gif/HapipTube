@@ -151,7 +151,7 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 
     // Required by isCoreLibraryDesugaringEnabled above (NewPipeExtractor minSdk<33 requirement).
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.3")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }
 
 kotlin {
