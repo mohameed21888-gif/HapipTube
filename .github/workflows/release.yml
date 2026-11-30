@@ -88,7 +88,7 @@ jobs:
           HAPIPTUBE_VERSION_CODE: ${{ github.run_number }}
           # The in-app updater reads releases from this repo (must be public: no token is ever baked into the APK).
           HAPIPTUBE_UPDATE_REPO: ${{ github.repository }}
-        run: ./gradlew --no-daemon assembleRelease
+        run: bash ./gradlew --no-daemon assembleRelease
 
       - name: Verify the APK signature
         if: steps.secrets.outputs.ready == 'true'

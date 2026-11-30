@@ -32,7 +32,7 @@ jobs:
           validate-wrappers: true
 
       - name: Build debug APK
-        run: ./gradlew --no-daemon assembleDebug
+        run: bash ./gradlew --no-daemon assembleDebug
 
       # TAndroidLame (MP3 encoder, D-010) is unmaintained since 2017 and ships a native .so. The build
       # uses an arm64-v8a-only ABI split, so if that .so were not built for arm64 the app would compile
@@ -61,4 +61,4 @@ jobs:
       # Same R8 step a release build runs. Catches a missing proguard rule here, on the pull request,
       # instead of after merge when release.yml would fail to publish. Needs no signing key.
       - name: R8 / minify check (release configuration)
-        run: ./gradlew --no-daemon minifyReleaseWithR8
+        run: bash ./gradlew --no-daemon minifyReleaseWithR8
