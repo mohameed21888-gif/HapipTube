@@ -72,11 +72,9 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-        // Required by NewPipeExtractor's own README for any minSdk below 33 (ours is 23).
+        // Required by NewPipeExtractor's own README for any minSdk below 33.
         isCoreLibraryDesugaringEnabled = true
     }
-
-    
 
     buildFeatures {
         compose = true
@@ -145,7 +143,9 @@ dependencies {
     // --- MP3 encoding (Phase 3) — LAME via JitPack, LGPL, genuinely free ---
     // NOT ffmpeg-kit-maintained: its free tier turned out to be decode/remux + Opus/Vorbis/Speex
     // only — MP3 encode is a paid tier there. This avoids that cost entirely for this one feature.
-    implementation("com.github.naman14:TAndroidLame:1.1")
+    implementation("com.github.naman14:TAndroidLame:1.1") {
+        exclude(group = "com.android.support")
+    }
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
