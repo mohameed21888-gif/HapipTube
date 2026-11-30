@@ -13,7 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "com.hapiptube.app"
-        minSdk = 23 // candidate baseline — Android 5/API 21-22 is Legacy-study only, not committed
+        minSdk = 24 // candidate baseline — Android 5/API 21-22 is Legacy-study only, not committed
         targetSdk = 35
         // CI (release.yml) passes HAPIPTUBE_VERSION_CODE = github.run_number, which only ever
         // increases — safe fallback of 1 here is only used for a local, non-CI debug build.
