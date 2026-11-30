@@ -119,7 +119,7 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
 
     // --- Background downloads ---
-    implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
 
     // --- Media3 (Phase 5 — included now so Gradle sync is verified early) ---
     // Deliberately NOT media3-exoplayer: for local-file-only playback (we only ever play what we
