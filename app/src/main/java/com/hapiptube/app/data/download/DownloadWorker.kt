@@ -1,33 +1,40 @@
 package com.hapiptube.app.data.download
 
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.hapiptube.app.data.extractor.AudioEncoderAdapter
 import com.hapiptube.app.data.extractor.LameMp3EncoderAdapter
 import com.hapiptube.app.data.extractor.MediaExtractorAdapter
-import com.hapiptube.app.data.extractor.NewPipeExtractorAdapter
+import com.hapiptube.app.data.extractor.MediaExtractorAdapter.StreamOption
+import com.hapiptube.app.data.extractor.CompositeExtractorAdapter
+import com.hapiptube.app.data.extractor.DirectMedia
 import com.hapiptube.app.data.local.AppDatabase
-import com.hapiptube.app.data.local.DownloadTaskDao
 import com.hapiptube.app.data.local.DownloadTaskEntity
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Phase 3 scope: a single task, start to finish. Batch/queue coordination across many tasks at
- * once is Phase 4's job (WorkManager handles concurrency there; this worker only needs to behave
- * correctly for the one id it's given).
+ * One download task, start to finish (resumable).
+ *
+ * Media types: "video" (picture+sound file), "audio" (MP3, D-010), "audio_m4a" (the original M4A, no re-encoding).
+ *
+ * YouTube serves picture-only and audio-only streams separately, so a video task downloads BOTH into `.part` files
+ * (HTTP Range chunks, see ChunkedHttpDownloader) and merges them with MediaMuxer (StreamMerger). Because every chunk
+ * is already on disk, Pause / process death / network loss continue from the bytes we have instead of from zero.
  */
 class DownloadWorker(
     appContext: Context,
@@ -37,21 +44,39 @@ class DownloadWorker(
     companion object {
         const val KEY_TASK_ID = "task_id"
         private const val MAX_ATTEMPTS = 3
+        private const val MAX_URL_REFRESHES = 3
 
-        /**
-         * At most this many downloads run at once, process-wide. Everything else waits as "Queued".
-         * 2 = a real speed-up for batches without hammering the source (YouTube throttles/blocks
-         * aggressive parallelism) or the battery. MP3 encoding is additionally serialised by the encoder itself.
-         */
+        /** At most this many downloads run at once, process-wide (D-013). The rest stay "Queued". */
         const val MAX_PARALLEL_DOWNLOADS = 2
         private val slots = Semaphore(MAX_PARALLEL_DOWNLOADS)
+
+        /** One run per task at a time: a resumed task must not start writing while its previous run is still winding down. */
+        private val taskLocks = ConcurrentHashMap<Long, Mutex>()
+
+        fun workDir(context: Context): File =
+            File(context.getExternalFilesDir(null) ?: context.filesDir, "downloads").apply { mkdirs() }
+
+        /** Deletes every partial/temporary file of a task (used on cancel and on final failure). */
+        fun deleteTaskFiles(context: Context, taskId: Long) {
+            workDir(context).listFiles()?.forEach { if (it.name.startsWith("${taskId}_")) it.delete() }
+        }
+    }
+
+    private class MergeFailedException(message: String, cause: Throwable?) : Exception(message, cause)
+    private class NoSpaceException : Exception()
+
+    /** What the task will actually download. Exactly one of [plan] / [audio] is set. */
+    private class Selection(val plan: QualityPlanner.Plan?, val audio: StreamOption?) {
+        val key: String get() = plan?.streamKey ?: "a${audio?.itag}"
+        val label: String get() = plan?.label ?: ""
     }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
-    private val extractor: MediaExtractorAdapter = NewPipeExtractorAdapter()
+    private val downloader = ChunkedHttpDownloader(client)
+    private val extractor: MediaExtractorAdapter = CompositeExtractorAdapter.create(applicationContext)
 
     override suspend fun getForegroundInfo(): ForegroundInfo =
         DownloadNotifications.foregroundInfo(
@@ -76,189 +101,283 @@ class DownloadWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val taskId = inputData.getLong(KEY_TASK_ID, -1L)
         if (taskId < 0) return@withContext Result.failure()
+        val lock = taskLocks.getOrPut(taskId) { Mutex() }
+        lock.withLock {
+            slots.acquire()
+            try {
+                runTask(taskId)
+            } finally {
+                slots.release()
+            }
+        }
+    }
 
+    private suspend fun runTask(taskId: Long): Result {
         val dao = AppDatabase.getInstance(applicationContext).downloadTaskDao()
-        var current: DownloadTaskEntity = dao.getById(taskId) ?: return@withContext Result.failure()
+        // Loaded only now (after the lock): a pause/cancel/resume may have happened while this run was waiting.
+        var current: DownloadTaskEntity = dao.getById(taskId) ?: return Result.failure()
+        if (current.status in setOf("Paused", "Cancelled", "Completed")) return Result.success()
 
-        // Every state change goes through here so `current` never goes stale (previously each update
-        // copied the very first snapshot, silently discarding earlier changes such as retryCount).
         suspend fun save(change: DownloadTaskEntity.() -> DownloadTaskEntity) {
-            // A user cancel writes "Cancelled" from outside this worker. Never overwrite it with a late progress/failure
-            // write from our stale copy (the UI would show a cancelled task as running or failed).
-            if (dao.getById(taskId)?.status == "Cancelled") throw CancellationException("cancelled by user")
+            // Pause/Cancel are written from outside this worker. Never overwrite them with a late write from our stale copy.
+            val status = dao.getById(taskId)?.status
+            if (status == "Cancelled" || status == "Paused") throw CancellationException("stopped by user ($status)")
             current = current.change().copy(updatedAt = System.currentTimeMillis())
             dao.update(current)
         }
 
-        // Wait for a slot BEFORE touching the network or showing a foreground notification.
-        // Cancelling while waiting throws here, before `try`, so a permit is only released if it was taken.
-        slots.acquire()
-        var rawFile: File? = null
+        /** Final failure: record it and drop the partial files (nothing will resume a Failed task from them). */
+        suspend fun fail(code: String): Result {
+            try {
+                save { copy(status = "Failed", errorCode = code) }
+            } catch (e: CancellationException) {
+                // paused/cancelled in the same instant: that state wins
+            }
+            withContext(NonCancellable) { deleteTaskFiles(applicationContext, taskId) }
+            return Result.failure()
+        }
+
+        val workDir = workDir(applicationContext)
         var finished = false
         try {
             showForeground(current.title ?: "HapipTube", 0)
-
             save { copy(status = "Resolving", errorCode = null) }
-            val resolved = extractor.resolve(current.sourceUrl)
 
-            val chosen = if (current.mediaType == "audio") {
-                resolved.audioStreams.maxByOrNull { it.bitrateKbps ?: 0 }
-            } else {
-                resolved.videoStreams.firstOrNull { it.label == current.requestedQuality }
-                    // No (or unavailable) preference: take the highest resolution ("720p" -> 720), not an arbitrary first entry.
-                    ?: resolved.videoStreams.maxByOrNull { it.label.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+            var resolved = resolveSource(current)
+            val isAudioTask = current.mediaType != "video"
+
+            fun choose(r: MediaExtractorAdapter.ResolvedMedia): Selection? =
+                if (isAudioTask) {
+                    QualityPlanner.bestAudio(r.audioStreams, preferM4a = current.mediaType == "audio_m4a")?.let { Selection(null, it) }
+                        // Sources that only offer a finished video file (TikTok, X...): MP3 can still be taken from its sound track.
+                        ?: if (current.mediaType == "audio") {
+                            r.videoStreams.filter { !it.videoOnly }.minByOrNull { if (it.height > 0) it.height else Int.MAX_VALUE }?.let { Selection(null, it) }
+                        } else null
+                } else {
+                    val plans = QualityPlanner.plan(r.videoStreams, r.audioStreams, Build.VERSION.SDK_INT, DeviceCapabilities::canPlay)
+                    (QualityPlanner.byKey(plans, current.streamKey)
+                        ?: QualityPlanner.byLabel(plans, current.requestedQuality)
+                        ?: QualityPlanner.defaultPlan(plans))?.let { Selection(it, null) }
+                }
+
+            var selection: Selection? = choose(resolved)
+            if (selection == null) {
+                return fail("NoMatchingStream")
             }
-            if (chosen == null) {
-                save { copy(status = "Failed", errorCode = "NoMatchingStream") }
-                return@withContext Result.failure()
+            // A different stream than the one the leftover bytes belong to (source changed) -> those bytes are useless.
+            if (current.streamKey != null && current.streamKey != selection!!.key) deleteTaskFiles(applicationContext, taskId)
+
+            val resolvedTitle = current.title ?: resolved.title.ifBlank { null }
+            val first: Selection = selection!!
+            val firstLabel = first.label.ifBlank { null }
+            val firstKey = first.key
+            save { copy(title = resolvedTitle, quality = firstLabel, streamKey = firstKey) }
+
+            // The files to fetch: (stream, part file). Order = audio first (small), then picture.
+            fun targets(sel: Selection): List<Pair<StreamOption, File>> = buildList {
+                sel.plan?.audio?.let { add(it to File(workDir, "${taskId}_a.part")) }
+                sel.plan?.video?.let { add(it to File(workDir, "${taskId}_v.part")) }
+                sel.audio?.let { add(it to File(workDir, "${taskId}_a.part")) }
             }
 
-            val outputDir = File(applicationContext.getExternalFilesDir(null), "downloads").apply { mkdirs() }
-            // Task id in the name: two videos with the same title must not overwrite each other.
-            val baseName = "${sanitizeFileName(resolved.title.ifBlank { "media" })}_$taskId"
-            val tmp = File(outputDir, "$baseName.tmp")
-            rawFile = tmp
+            save { copy(status = "Downloading") }
 
-            save { copy(status = "Downloading", title = title ?: resolved.title.ifBlank { null }) }
-            val downloadedBytes = downloadToFile(chosen.streamUrl, tmp, taskId, current.title ?: "HapipTube") { total, read ->
-                save { copy(bytesTotal = total, bytesDownloaded = read) }
+            // Probe every part's size first (so disk space is checked BEFORE downloading anything), then download.
+            // A dead signed URL (403/404/410) re-resolves the source and carries on with the SAME streams from the
+            // byte we already have.
+            var refreshes = 0
+            val totals = LongArray(targets(selection!!).size) { -1L }
+            val rangeOk = BooleanArray(totals.size)
+            var lastPercent = -1
+            var lastNotifyAt = 0L
+            val notifyTitle = resolvedTitle ?: "HapipTube"
+
+            suspend fun probeAll() {
+                val list = targets(selection!!)
+                for (i in list.indices) {
+                    val probe = downloader.probe(list[i].first.streamUrl, list[i].first.requestHeaders())
+                    totals[i] = probe.totalBytes ?: 0L
+                    rangeOk[i] = probe.rangeSupported
+                }
+                if (totals.all { it > 0 }) {
+                    // Room for the parts AND the merged/encoded result (~2x), minus what is already on disk.
+                    val needed = totals.sum() * 2 - list.sumOf { it.second.length() }
+                    if (workDir.usableSpace < needed) throw NoSpaceException()
+                }
             }
 
-            save { copy(status = "Verifying", bytesDownloaded = downloadedBytes) }
-            if (tmp.length() <= 0L) throw IOException("الملف المُنزَّل فاضي")
+            suspend fun refresh() {
+                if (++refreshes > MAX_URL_REFRESHES) {
+                    throw MediaExtractorAdapter.ExtractionFailedException("رابط التنزيل انتهت صلاحيته ولم يتجدد")
+                }
+                resolved = resolveSource(current)
+                val renewed = choose(resolved)
+                if (renewed == null || renewed.key != selection!!.key) {
+                    throw MediaExtractorAdapter.ExtractionFailedException("تغيّرت جودات المصدر أثناء التنزيل")
+                }
+                selection = renewed
+            }
 
+            while (true) { // probing may itself hit an expired URL
+                try { probeAll(); break } catch (e: ChunkedHttpDownloader.StreamExpiredException) { refresh() }
+            }
+
+            var index = 0
+            while (index < totals.size) {
+                val list = targets(selection!!)
+                val (stream, file) = list[index]
+                try {
+                    val knownTotal = if (totals.all { it > 0 }) totals.sum() else null
+                    val before = list.take(index).sumOf { it.second.length() }
+                    downloader.download(
+                        url = stream.streamUrl, headers = stream.requestHeaders(), dest = file,
+                        total = totals[index].takeIf { it > 0 }, rangeSupported = rangeOk[index]
+                    ) { onDisk ->
+                        val sum = before + onDisk
+                        val percent = if (knownTotal != null) ((sum * 100) / knownTotal).toInt() else -1
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            val now = SystemClock.elapsedRealtime()
+                            if (percent >= 0 && (now - lastNotifyAt >= 1000L || percent == 100)) {
+                                lastNotifyAt = now
+                                showForeground(notifyTitle, percent)
+                            }
+                            save { copy(bytesTotal = knownTotal, bytesDownloaded = sum) }
+                        }
+                    }
+                    if (totals[index] > 0 && file.length() != totals[index]) throw IOException("حجم الجزء غير مطابق")
+                    index++
+                } catch (e: ChunkedHttpDownloader.StreamExpiredException) {
+                    refresh()
+                    while (true) {
+                        try { probeAll(); break } catch (e2: ChunkedHttpDownloader.StreamExpiredException) { refresh() }
+                    }
+                }
+            }
+
+            save { copy(status = "Verifying") }
+            val sel = selection!!
+            val parts = targets(sel)
+            if (parts.any { it.second.length() <= 0L }) throw IOException("الملف المُنزَّل فارغ")
+
+            val safeTitle = sanitizeFileName((current.title ?: resolved.title).ifBlank { "media" })
             val finalFile: File
-            if (current.mediaType == "audio") {
-                // The chosen stream is already an audio-only container (m4a / webm-opus); it is decoded
-                // and re-encoded to MP3 per the user's explicit request (D-010: LAME, not FFmpegKit).
-                finalFile = File(outputDir, "$baseName.mp3")
-                LameMp3EncoderAdapter().extractToMp3(tmp, finalFile)
-                tmp.delete()
+            val displayName: String
+            val mime: String
+            val isAudioOut = isAudioTask
+
+            if (!isAudioTask) {
+                val plan = sel.plan!!
+                displayName = "$safeTitle (${plan.label}).${plan.extension}"
+                mime = plan.mimeType
+                finalFile = File(workDir, "${taskId}_out.${plan.extension}")
+                val videoPart = parts.last().second // video is always the last target
+                if (plan.audio == null) {
+                    finalFile.delete()
+                    check(videoPart.renameTo(finalFile)) { "تعذّر إعادة تسمية الملف النهائي" }
+                } else {
+                    val audioPart = parts.first().second
+                    try {
+                        StreamMerger.merge(videoPart, audioPart, finalFile, webm = plan.container == QualityPlanner.Container.WEBM)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IOException) {
+                        throw MergeFailedException(e.message ?: "فشل الدمج", e)
+                    }
+                    videoPart.delete(); audioPart.delete()
+                }
+            } else if (current.mediaType == "audio_m4a") {
+                val a = sel.audio!!
+                displayName = "$safeTitle (${a.fileExtension.uppercase()}).${a.fileExtension}"
+                mime = mimeForAudioExtension(a.fileExtension)
+                finalFile = File(workDir, "${taskId}_out.${a.fileExtension}")
+                finalFile.delete()
+                check(parts.first().second.renameTo(finalFile)) { "تعذّر إعادة تسمية الملف النهائي" }
             } else {
-                finalFile = File(outputDir, "$baseName.${chosen.fileExtension}")
-                if (finalFile.exists()) finalFile.delete()
-                check(tmp.renameTo(finalFile)) { "تعذّر إعادة تسمية الملف النهائي" }
+                // MP3: decode the audio-only container and re-encode with LAME (D-010, one encode at a time).
+                val kbps = Mp3Quality.parse(current.requestedQuality)
+                displayName = "$safeTitle (MP3 ${kbps}kbps).mp3"
+                mime = "audio/mpeg"
+                finalFile = File(workDir, "${taskId}_out.mp3")
+                LameMp3EncoderAdapter(kbps).extractToMp3(parts.first().second, finalFile)
+                parts.first().second.delete()
             }
 
             // Publish to the public library. If that fails the download itself still succeeded, so the file is
             // kept in the app folder and the task completes with that path instead of being thrown away/retried.
-            val isAudio = current.mediaType == "audio"
             val size = finalFile.length()
             val location = try {
-                MediaStorePublisher.publish(
-                    applicationContext, finalFile, finalFile.name,
-                    mimeType = if (isAudio) "audio/mpeg" else chosen.mimeType.ifBlank { "video/mp4" },
-                    isAudio = isAudio
-                ).also { if (it != finalFile.absolutePath) finalFile.delete() }
+                MediaStorePublisher.publish(applicationContext, finalFile, displayName, mime, isAudioOut)
+                    .also { if (it != finalFile.absolutePath) finalFile.delete() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 finalFile.absolutePath
             }
 
-            save { copy(status = "Completed", destinationUri = location, bytesDownloaded = size) }
+            // The browser's cookies/headers are only needed to download; do not keep them in the database afterwards.
+            save { copy(status = "Completed", destinationUri = location, bytesDownloaded = size, bytesTotal = size, errorCode = null, directHeaders = null) }
             finished = true
-            Result.success()
+            return Result.success()
         } catch (e: CancellationException) {
-            // WorkManager stopped us (user cancel, constraint lost, system). Must propagate untouched;
-            // swallowing it would mark a merely-interrupted task as Failed. Who sets Paused/Cancelled
-            // is Phase 4's queue logic, not decided here.
+            // Paused (keep the parts), cancelled (drop them), or stopped by the system (keep: it will resume).
+            withContext(NonCancellable) {
+                if (dao.getById(taskId)?.status == "Cancelled") deleteTaskFiles(applicationContext, taskId)
+            }
             throw e
+        } catch (e: NoSpaceException) {
+            return fail("NoSpace")
         } catch (e: MediaExtractorAdapter.ExtractionFailedException) {
-            save { copy(status = "Failed", errorCode = "ExtractionFailed") }
-            Result.failure()
+            return fail("ExtractionFailed")
         } catch (e: AudioEncoderAdapter.EncodingFailedException) {
-            save { copy(status = "Failed", errorCode = "EncodingFailed") }
-            Result.failure()
+            return fail(if (e.cause is LinkageError) "Mp3Unavailable" else "EncodingFailed")
+        } catch (e: MergeFailedException) {
+            return fail("MergeFailed")
         } catch (e: IOException) {
-            // Network drop / timeout / incomplete body / 5xx / 429: worth retrying with WorkManager backoff.
-            if (runAttemptCount + 1 < MAX_ATTEMPTS) {
+            // Network drop / timeout / 5xx / 429: worth retrying. The parts are KEPT, so the retry continues, not restarts.
+            return if (runAttemptCount + 1 < MAX_ATTEMPTS) {
                 save { copy(status = "Retrying", retryCount = retryCount + 1, errorCode = "Network") }
                 Result.retry()
             } else {
-                save { copy(status = "Failed", errorCode = "Network") }
-                Result.failure()
+                fail("Network")
             }
         } catch (e: Exception) {
-            save { copy(status = "Failed", errorCode = "Unknown") }
-            Result.failure()
+            return fail("Unknown")
         } finally {
-            // A half-written .tmp is useless (no resume support yet) — never leave it behind.
-            if (!finished) rawFile?.delete()
-            slots.release()
+            if (!finished) {
+                // Temporary merged output of an interrupted run is never reusable.
+                withContext(NonCancellable) { File(workDir, "${taskId}_out.mp4").delete(); File(workDir, "${taskId}_out.webm").delete(); File(workDir, "${taskId}_out.mp3").delete() }
+            }
         }
     }
 
-    /** Streams [url] into [destination]; returns the number of bytes written. */
-    private suspend fun downloadToFile(
-        url: String,
-        destination: File,
-        taskId: Long,
-        notificationTitle: String,
-        onProgress: suspend (totalBytes: Long?, readBytes: Long) -> Unit
-    ): Long {
-        val request = Request.Builder().url(url).build()
-        val call = client.newCall(request)
-        // A blocking socket read ignores coroutine cancellation until its 30 s timeout; cancelling the call makes
-        // "Cancel" take effect immediately. (No-op on normal completion: the handler only acts when cancelled.)
-        currentCoroutineContext()[Job]?.invokeOnCompletion { cause -> if (cause != null) call.cancel() }
-        call.execute().use { response ->
-            if (!response.isSuccessful) {
-                // 429 and 5xx are transient -> IOException (retried). Anything else (403/404/410: the
-                // stream URL expired or is not allowed) won't improve by waiting -> extraction-level failure.
-                if (response.code == 429 || response.code in 500..599) {
-                    throw IOException("خطأ مؤقت من المصدر — كود ${response.code}")
-                }
-                throw MediaExtractorAdapter.ExtractionFailedException("فشل تنزيل الملف — كود ${response.code}")
-            }
-            val body = response.body ?: throw MediaExtractorAdapter.ExtractionFailedException("استجابة فاضية من المصدر")
-            val totalBytes = body.contentLength().takeIf { it > 0 }
-            var bytesRead = 0L
-            var lastReportedPercent = -1
-            var lastNotifyAt = 0L
+    /** The source is either a platform page (extractor / connector) or, for the browser's "download this file", a stored direct link. */
+    private suspend fun resolveSource(task: DownloadTaskEntity): MediaExtractorAdapter.ResolvedMedia =
+        DirectMedia.fromTask(task) ?: extractor.resolve(task.sourceUrl)
 
-            body.byteStream().use { input ->
-                FileOutputStream(destination).use { output ->
-                    val buffer = ByteArray(8 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        bytesRead += read
-
-                        if (totalBytes != null) {
-                            val percent = ((bytesRead * 100) / totalBytes).toInt()
-                            if (percent != lastReportedPercent) {
-                                lastReportedPercent = percent
-                                // At most one notification refresh per second (100 updates on a fast link is just churn).
-                                val now = android.os.SystemClock.elapsedRealtime()
-                                if (now - lastNotifyAt >= 1000L || percent == 100) {
-                                    lastNotifyAt = now
-                                    showForeground(notificationTitle, percent)
-                                }
-                                onProgress(totalBytes, bytesRead)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // A connection cut mid-body can end the stream cleanly from the reader's side; comparing
-            // against Content-Length is what actually catches a truncated file.
-            if (totalBytes != null && bytesRead != totalBytes) {
-                throw IOException("التنزيل انقطع قبل الاكتمال ($bytesRead من $totalBytes)")
-            }
-            return bytesRead
-        }
+    private fun mimeForAudioExtension(ext: String): String = when (ext.lowercase()) {
+        "m4a", "mp4" -> "audio/mp4"
+        "mp3" -> "audio/mpeg"
+        "aac" -> "audio/aac"
+        "ogg", "opus" -> "audio/ogg"
+        "webm" -> "audio/webm"
+        "wav" -> "audio/wav"
+        "flac" -> "audio/flac"
+        else -> "audio/mp4"
     }
 
     /** Removes characters illegal on common filesystems and caps the length (255-byte name limit). */
+    /** Cuts to at most [max] characters WITHOUT splitting an emoji (a lone half of a surrogate pair breaks file names). */
+    private fun truncateCodePoints(s: String, max: Int): String =
+        if (s.codePointCount(0, s.length) <= max) s else s.substring(0, s.offsetByCodePoints(0, max))
+
     private fun sanitizeFileName(raw: String): String {
         val cleaned = raw
-            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            // \p{Cf} = invisible format characters, incl. the right-to-left override used to fake file extensions.
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}\\p{Cf}]"), "_")
             .trim()
             .trim('.')
-            .take(80)
+            .let { truncateCodePoints(it, 80) }
             .trim()
         return cleaned.ifBlank { "media" }
     }

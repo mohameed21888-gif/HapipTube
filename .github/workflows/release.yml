@@ -25,6 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     if: github.ref == 'refs/heads/main'
+    # F-004: signing secrets are used only after a human approves. Create the "release" environment with
+    # "Required reviewers" (RUNBOOK.md). Until it is configured, GitHub creates it unprotected and nothing changes.
+    environment: release
     steps:
       - uses: actions/checkout@v7
 

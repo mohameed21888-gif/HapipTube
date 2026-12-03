@@ -26,6 +26,9 @@ object UpdateInstaller {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    /** A HapipTube APK is a few tens of MB; anything far beyond that is not a legitimate update. */
+    private const val MAX_APK_BYTES = 200L * 1024 * 1024
+
     sealed interface DownloadResult {
         data class Ready(val file: File) : DownloadResult
         data class Failed(val message: String) : DownloadResult
@@ -34,8 +37,9 @@ object UpdateInstaller {
     /** [onProgress] gets 0f..1f, or -1f when the size is unknown. */
     suspend fun download(context: Context, offer: UpdateOffer, onProgress: (Float) -> Unit): DownloadResult =
         withContext(Dispatchers.IO) {
-            val dir = context.getExternalFilesDir("updates")
-                ?: return@withContext DownloadResult.Failed("مفيش مساحة تخزين متاحة")
+            // Private internal storage (not the shared external folder): on Android 9 and older another app could
+            // otherwise swap the file between our verification and the installer reading it.
+            val dir = File(context.filesDir, "updates")
             dir.mkdirs()
             // Old update files are useless once a newer one is requested; keeps this folder from growing.
             dir.listFiles()?.forEach { it.delete() }
@@ -44,7 +48,7 @@ object UpdateInstaller {
             try {
                 client.newCall(Request.Builder().url(offer.apkUrl).build()).execute().use { response ->
                     if (!response.isSuccessful) return@withContext DownloadResult.Failed("فشل التنزيل: ${response.code}")
-                    val body = response.body ?: return@withContext DownloadResult.Failed("رد فاضي")
+                    val body = response.body ?: return@withContext DownloadResult.Failed("رد فارغ")
                     val total = body.contentLength().takeIf { it > 0 } ?: offer.sizeBytes.takeIf { it > 0 } ?: -1L
                     val digest = MessageDigest.getInstance("SHA-256")
                     var done = 0L
@@ -58,18 +62,22 @@ object UpdateInstaller {
                                 output.write(buffer, 0, n)
                                 digest.update(buffer, 0, n)
                                 done += n
+                                if (done > MAX_APK_BYTES) {
+                                    partial.delete()
+                                    return@withContext DownloadResult.Failed("حجم ملف التحديث أكبر من المسموح")
+                                }
                                 onProgress(if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else -1f)
                             }
                         }
                     }
                     if (total > 0 && done != total) {
                         partial.delete()
-                        return@withContext DownloadResult.Failed("التنزيل اتقطع قبل ما يكتمل")
+                        return@withContext DownloadResult.Failed("انقطع التنزيل قبل أن يكتمل")
                     }
                     val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
                     if (offer.sha256 != null && offer.sha256 != actualHash) {
                         partial.delete()
-                        return@withContext DownloadResult.Failed("الملف النازل مش مطابق للمنشور (بصمة SHA-256 مختلفة) — اتلغى")
+                        return@withContext DownloadResult.Failed("الملف المنزَّل لا يطابق المنشور (بصمة SHA-256 مختلفة)، أُلغي التحديث")
                     }
                 }
                 if (!partial.renameTo(target)) return@withContext DownloadResult.Failed("تعذّر حفظ الملف")
@@ -84,18 +92,42 @@ object UpdateInstaller {
                 throw e
             } catch (e: IOException) {
                 partial.delete()
-                DownloadResult.Failed("مشكلة اتصال أثناء التنزيل")
+                DownloadResult.Failed("مشكلة في الاتصال أثناء التنزيل")
             }
         }
 
     /** The system installer is the real signature gatekeeper; this just avoids launching an install that cannot work. */
     private fun validateApk(context: Context, file: File, expectedVersionCode: Int): String? {
         val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
-            ?: return "الملف النازل مش APK سليم"
-        if (info.packageName != context.packageName) return "الملف ده تابع لتطبيق تاني"
+            ?: return "الملف المنزَّل ليس حزمة APK سليمة"
+        if (info.packageName != context.packageName) return "هذا الملف يتبع تطبيقًا آخر"
         val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
-        if (code != expectedVersionCode.toLong()) return "رقم الإصدار داخل الملف مش مطابق للمنشور"
+        if (code != expectedVersionCode.toLong()) return "رقم الإصدار داخل الملف لا يطابق المنشور"
+        if (!sameSigner(context, file)) return "هذا الملف موقَّع بمفتاح مختلف عن التطبيق الحالي، لن يُثبَّت"
         return null
+    }
+
+    /** Same signing certificate as the installed app (Android would refuse the update anyway; this fails early and clearly). */
+    @Suppress("DEPRECATION")
+    private fun sameSigner(context: Context, file: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            fun hashes(sigs: Array<android.content.pm.Signature>?): Set<String> =
+                sigs.orEmpty().map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }.toSet()
+            val (mine, theirs) = if (Build.VERSION.SDK_INT >= 28) {
+                val flag = PackageManager.GET_SIGNING_CERTIFICATES
+                val own = pm.getPackageInfo(context.packageName, flag).signingInfo
+                val apk = pm.getPackageArchiveInfo(file.absolutePath, flag)?.signingInfo
+                hashes(own?.apkContentsSigners) to hashes(apk?.apkContentsSigners)
+            } else {
+                val flag = PackageManager.GET_SIGNATURES
+                hashes(pm.getPackageInfo(context.packageName, flag).signatures) to
+                    hashes(pm.getPackageArchiveInfo(file.absolutePath, flag)?.signatures)
+            }
+            mine.isNotEmpty() && mine == theirs
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /** True if the user still has to allow "install unknown apps" for HapipTube (Android 8+, a one-time system setting). */

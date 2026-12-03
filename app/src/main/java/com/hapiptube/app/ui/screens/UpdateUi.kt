@@ -40,7 +40,7 @@ private fun launchInstall(context: Context, apkPath: String) {
             context.startActivity(UpdateInstaller.installIntent(context, File(apkPath)))
         }
     } catch (e: ActivityNotFoundException) {
-        Toast.makeText(context, "الجهاز مش لاقي شاشة التثبيت", Toast.LENGTH_LONG).show()
+        Toast.makeText(context, "لم يعثر الجهاز على شاشة التثبيت", Toast.LENGTH_LONG).show()
     }
 }
 
@@ -93,7 +93,7 @@ fun UpdateCard() {
                 UpdateUiState.Idle -> Text("لم يتم الفحص بعد")
                 UpdateUiState.Checking -> Text("جاري الفحص…")
                 UpdateUiState.UpToDate -> Text("أنت على أحدث إصدار")
-                UpdateUiState.Disabled -> Text("النسخة دي اتبنت محليًا بدون مستودع تحديث، فالفحص متوقف")
+                UpdateUiState.Disabled -> Text("بُنيت هذه النسخة محليًا بلا مستودع تحديث، لذلك الفحص متوقف")
                 is UpdateUiState.Available -> OfferRow(s.offer)
                 is UpdateUiState.Downloading -> {
                     Text("جاري التحميل…")

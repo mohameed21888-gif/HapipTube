@@ -1,0 +1,17 @@
+{
+  "id": "instagram", "version": 1, "engine": 1, "displayName": "Instagram",
+  "hosts": ["instagram.com"],
+  "allowedHosts": ["instagram.com", "cdninstagram.com", "fbcdn.net"],
+  "match": "^https?://(?:www\\.)?instagram\\.com/(?:[A-Za-z0-9_.]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)",
+  "groups": ["code"],
+  "steps": [
+    { "op": "http", "url": "https://www.instagram.com/p/{code}/embed/captioned/", "as": "text", "into": "page", "ua": "desktop" },
+    { "op": "extract", "from": "page", "regex": "\"video_url\":\"([^\"]+)\"", "unescape": "json", "into": "videoUrl" }
+  ],
+  "result": {
+    "title": "Instagram {code}",
+    "cookies": true,
+    "headers": { "Referer": "https://www.instagram.com/" },
+    "candidates": [ { "url": "{videoUrl}" } ]
+  }
+}

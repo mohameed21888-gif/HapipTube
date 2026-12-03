@@ -26,12 +26,16 @@ interface DownloadTaskDao {
     @Query("UPDATE download_tasks SET status = 'Cancelled', errorCode = NULL, updatedAt = :now WHERE id = :id AND status NOT IN ('Completed', 'Cancelled')")
     suspend fun cancelIfActive(id: Long, now: Long): Int
 
+    /** Atomic pause: only a task that is still waiting/running can be paused (the worker's next save() sees Paused and stops). */
+    @Query("UPDATE download_tasks SET status = 'Paused', errorCode = NULL, updatedAt = :now WHERE id = :id AND status IN ('Queued', 'Resolving', 'Downloading', 'Retrying')")
+    suspend fun pauseIfActive(id: Long, now: Long): Int
+
     @Query("SELECT * FROM download_tasks WHERE id = :id")
     suspend fun getById(id: Long): DownloadTaskEntity?
 
     @Query("DELETE FROM download_tasks WHERE id = :id")
     suspend fun delete(id: Long)
 
-    @Query("DELETE FROM download_tasks WHERE status IN ('Completed', 'Cancelled', 'Failed')")
+    @Query("DELETE FROM download_tasks WHERE status IN ('Cancelled', 'Failed')")
     suspend fun clearFinished()
 }

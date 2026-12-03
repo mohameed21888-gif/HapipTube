@@ -34,6 +34,15 @@ jobs:
       - name: Build debug APK
         run: bash ./gradlew --no-daemon assembleDebug
 
+      # F-003: pure-logic unit tests (no device). Blocking: a failing test stops the merge.
+      - name: Unit tests
+        run: bash ./gradlew --no-daemon testDebugUnitTest
+
+      # F-003: Android Lint, informational for now (first run may report existing findings; promote to blocking later).
+      - name: Android Lint (informational)
+        continue-on-error: true
+        run: bash ./gradlew --no-daemon lintDebug
+
       # TAndroidLame (MP3 encoder, D-010) is unmaintained since 2017 and ships a native .so. The build
       # uses an arm64-v8a-only ABI split, so if that .so were not built for arm64 the app would compile
       # fine and then crash with UnsatisfiedLinkError the first time someone extracts an MP3.

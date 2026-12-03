@@ -15,4 +15,7 @@ captures/
 *.jks
 keystore.properties
 
+# Connector SIGNING private key (tools/connectors/gen_keys.sh). The PUBLIC key assets/connector_pubkey.pem must stay committed.
+*private*.pem
+
 # NOT ignored on purpose: app/schemas/ (Room schema JSON, needed to write migrations)

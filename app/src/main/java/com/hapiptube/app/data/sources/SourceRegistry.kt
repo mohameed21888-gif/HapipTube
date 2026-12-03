@@ -6,8 +6,8 @@ import java.net.URI
  * Hybrid sources (SKILL.md §3): every source declares what it can do in a Capability Manifest, and the UI/repository
  * decide from that, never from a guess. Two rules from the project's fixed limits apply here:
  *  - A source is never advertised as working until it was tested on a real device ([Source.verifiedOnDevice]).
- *  - Connectors are DECLARATIVE and compiled in. There is deliberately no remote/downloaded code path: SKILL.md forbids
- *    executing unsigned code from the internet, and "signed updatable connectors" stays a later, separately reviewed step.
+ *  - Connectors are DECLARATIVE signed data (data/connectors). There is deliberately no remote code path: SKILL.md forbids
+ *    executing unsigned code from the internet; a downloaded connector is only accepted with a valid ECDSA signature.
  */
 enum class Capability { STREAM_VIDEO, STREAM_AUDIO, DOWNLOAD, PLAYLIST }
 
@@ -41,7 +41,7 @@ object SourceRegistry {
             hosts = listOf("soundcloud.com"),
             capabilities = setOf(Capability.STREAM_AUDIO, Capability.DOWNLOAD, Capability.PLAYLIST),
             verifiedOnDevice = false,
-            notes = "صوت فقط. بعض المسارات متاحة كـ HLS فقط ومش هتظهر للتنزيل المباشر. المقاطع المحمية أو المدفوعة غير مدعومة."
+            notes = "صوت فقط. بعض المسارات متاحة كـ HLS فقط ولن تظهر للتنزيل المباشر. المقاطع المحمية أو المدفوعة غير مدعومة."
         ),
         Source(
             id = "bandcamp", displayName = "Bandcamp",
@@ -50,12 +50,12 @@ object SourceRegistry {
             verifiedOnDevice = false,
             notes = "صوت فقط (المعاينة المتاحة للعامة). الألبومات بتتعامل كقائمة تشغيل."
         ),
-        // Known sites the app can be pointed at (share/open) but has NO extractor for. Listed so the user gets a precise
-        // message instead of a vague failure. Each would be its own isolated extractor module in a later phase.
-        Source("tiktok", "TikTok", listOf("tiktok.com"), emptySet(), false, "مفيش extractor لها حاليًا. تحتاج وحدة مستقلة وصيانة أكتر (SKILL.md §9.1)."),
-        Source("instagram", "Instagram", listOf("instagram.com"), emptySet(), false, "مفيش extractor لها حاليًا. تحتاج وحدة مستقلة وصيانة أكتر (SKILL.md §9.1)."),
-        Source("facebook", "Facebook", listOf("facebook.com", "fb.watch"), emptySet(), false, "مفيش extractor لها حاليًا. الفيديوهات الخاصة غير مدعومة أصلًا (SKILL.md §4)."),
-        Source("x", "X (تويتر)", listOf("x.com", "twitter.com"), emptySet(), false, "مفيش extractor لها حاليًا.")
+        // Platforms handled by signed connectors (phase 3). All experimental: nothing here was tested on a real device yet,
+        // and these sites change often, so a connector update (Settings > Connectors) is the expected maintenance.
+        Source("tiktok", "TikTok", listOf("tiktok.com"), setOf(Capability.DOWNLOAD), false, "تجريبي: فيديوهات عامة فقط، وقد يتوقف عند تغيير الموقع. التحديث من الإعدادات > الموصّلات."),
+        Source("instagram", "Instagram", listOf("instagram.com"), setOf(Capability.DOWNLOAD), false, "تجريبي: المنشورات والريلز العامة فقط. الحسابات الخاصة غير مدعومة."),
+        Source("facebook", "Facebook", listOf("facebook.com", "fb.watch"), setOf(Capability.DOWNLOAD), false, "تجريبي: الفيديوهات العامة فقط. الفيديوهات الخاصة غير مدعومة (SKILL.md §4)."),
+        Source("x", "X (تويتر)", listOf("x.com", "twitter.com"), setOf(Capability.DOWNLOAD), false, "تجريبي: تغريدات الفيديو العامة.")
     )
 
     /** The source a URL belongs to, or null if its host is not in the registry (or the text is not a URL). */
@@ -78,6 +78,8 @@ object LinkExtractor {
     /** Characters that end a sentence but are not part of the URL when they trail it. */
     private val trailing = charArrayOf('.', ',', ';', ':', '!', '?', ')', ']', '}', '،', '؛', '؟')
 
+    private const val MAX_TEXT = 20_000 // a shared text longer than this is not a "link with a comment"
+
     fun firstUrl(text: String?): String? =
-        text?.let { urlPattern.find(it)?.value?.trimEnd(*trailing) }?.takeIf { it.isNotBlank() }
+        text?.take(MAX_TEXT)?.let { urlPattern.find(it)?.value?.trimEnd(*trailing) }?.takeIf { it.isNotBlank() }
 }

@@ -1,0 +1,20 @@
+{
+  "id": "tiktok", "version": 1, "engine": 1, "displayName": "TikTok",
+  "hosts": ["tiktok.com"],
+  "allowedHosts": ["tiktok.com", "tiktokcdn.com", "tiktokcdn-us.com", "tiktokv.com", "muscdn.com", "byteoversea.com"],
+  "match": "^https?://(?:www\\.|m\\.|vm\\.|vt\\.)?tiktok\\.com/\\S+",
+  "groups": [],
+  "steps": [
+    { "op": "http", "url": "{url}", "as": "text", "into": "page", "ua": "desktop" },
+    { "op": "json", "from": "page", "regex": "id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"[^>]*>(.*?)</script>", "dotall": true, "into": "data" }
+  ],
+  "result": {
+    "title": "{data[\"__DEFAULT_SCOPE__\"][\"webapp.video-detail\"].itemInfo.itemStruct.desc}",
+    "cookies": true,
+    "headers": { "Referer": "https://www.tiktok.com/" },
+    "candidates": [
+      { "url": "{data[\"__DEFAULT_SCOPE__\"][\"webapp.video-detail\"].itemInfo.itemStruct.video.downloadAddr}", "height": "{data[\"__DEFAULT_SCOPE__\"][\"webapp.video-detail\"].itemInfo.itemStruct.video.height}" },
+      { "url": "{data[\"__DEFAULT_SCOPE__\"][\"webapp.video-detail\"].itemInfo.itemStruct.video.playAddr}", "height": "{data[\"__DEFAULT_SCOPE__\"][\"webapp.video-detail\"].itemInfo.itemStruct.video.height}" }
+    ]
+  }
+}

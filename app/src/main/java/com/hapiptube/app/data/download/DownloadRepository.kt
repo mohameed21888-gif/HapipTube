@@ -9,8 +9,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.hapiptube.app.data.extractor.DirectMedia
 import com.hapiptube.app.data.extractor.MediaExtractorAdapter
-import com.hapiptube.app.data.extractor.NewPipeExtractorAdapter
+import com.hapiptube.app.data.extractor.CompositeExtractorAdapter
 import com.hapiptube.app.data.local.AppDatabase
 import com.hapiptube.app.data.local.DownloadTaskEntity
 import com.hapiptube.app.data.sources.SourceRegistry
@@ -25,16 +26,15 @@ import java.util.concurrent.TimeUnit
  * "download-<id>". WorkManager gives persistence across process death and the network constraint;
  * DownloadWorker's semaphore limits how many actually run at once.
  *
- * Deliberately NOT offered: Pause/Resume. Resuming a partial file needs HTTP Range support, which
- * only some sources give (SKILL.md: "no general resume promise"), so a "pause" would really be
- * cancel + restart from zero. Cancel and Retry say exactly that.
+ * Pause / Resume are real (D-016 item 16, replacing D-013's "no pause"): downloads are fetched in HTTP Range chunks into
+ * `.part` files, so a paused task keeps its bytes and continues from them. Cancel drops the partial files.
  */
 class DownloadRepository private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     private val dao = AppDatabase.getInstance(appContext).downloadTaskDao()
     private val workManager = WorkManager.getInstance(appContext)
-    private val extractor: MediaExtractorAdapter = NewPipeExtractorAdapter()
+    private val extractor: MediaExtractorAdapter = CompositeExtractorAdapter.create(appContext)
 
     sealed interface EnqueueResult {
         data object Unsupported : EnqueueResult
@@ -44,56 +44,136 @@ class DownloadRepository private constructor(context: Context) {
         data class Batch(val count: Int, val truncated: Boolean) : EnqueueResult
     }
 
+    /**
+     * The qualities available for a single video link, for the quality picker (phase 2 UI). Each entry knows whether this
+     * phone can play it ([QualityPlanner.Plan.fitsDevice]). Network errors propagate (IOException).
+     */
+    suspend fun listQualities(url: String): List<QualityPlanner.Plan> {
+        val resolved = extractor.resolve(url.trim())
+        return QualityPlanner.plan(resolved.videoStreams, resolved.audioStreams, android.os.Build.VERSION.SDK_INT, DeviceCapabilities::canPlay)
+    }
+
+    /** What a pasted link is, before the user picks a quality. Only the single-video case needs a network call. */
+    sealed interface Prepared {
+        data object Unsupported : Prepared
+        data class KnownUnsupported(val displayName: String) : Prepared
+        data object Playlist : Prepared
+        data class Single(val plans: List<QualityPlanner.Plan>) : Prepared
+    }
+
+    /** Network errors propagate (IOException) so the caller can say "check your connection". */
+    suspend fun prepare(rawUrl: String): Prepared {
+        val url = rawUrl.trim()
+        SourceRegistry.forUrl(url)?.let { if (!it.supported) return Prepared.KnownUnsupported(it.displayName) }
+        return when (extractor.classify(url)) {
+            MediaExtractorAdapter.LinkKind.UNSUPPORTED -> Prepared.Unsupported
+            MediaExtractorAdapter.LinkKind.PLAYLIST -> Prepared.Playlist
+            MediaExtractorAdapter.LinkKind.SINGLE -> Prepared.Single(listQualities(url))
+        }
+    }
+
+    suspend fun search(query: String) = extractor.search(query)
+
+    suspend fun trending() = extractor.trending()
+
     fun observeAll(): Flow<List<DownloadTaskEntity>> = dao.observeAll()
 
     /**
      * Takes whatever the user pasted: a video becomes one task, a playlist becomes one task per video.
-     * [mediaType] is "video" or "audio" (audio = MP3 via D-010).
+     * [mediaType] is "video", "audio" (MP3 via D-010) or "audio_m4a" (original M4A). [quality] is a label from [listQualities]; null = best the phone can play, up to 1080p.
      * Network errors while reading a playlist propagate (IOException) so the UI can say "check connection".
      */
-    suspend fun enqueueFromUrl(rawUrl: String, mediaType: String): EnqueueResult {
+    suspend fun enqueueFromUrl(rawUrl: String, mediaType: String, quality: String? = null): EnqueueResult {
         val url = rawUrl.trim()
         SourceRegistry.forUrl(url)?.let { if (!it.supported) return EnqueueResult.KnownUnsupported(it.displayName) }
         return when (extractor.classify(url)) {
             MediaExtractorAdapter.LinkKind.UNSUPPORTED -> EnqueueResult.Unsupported
             MediaExtractorAdapter.LinkKind.SINGLE ->
-                EnqueueResult.Single(createAndEnqueue(url, null, mediaType, batchId = null))
+                EnqueueResult.Single(createAndEnqueue(url, null, mediaType, batchId = null, quality = quality))
             MediaExtractorAdapter.LinkKind.PLAYLIST -> {
                 val playlist = extractor.resolvePlaylist(url)
                 val batchId = UUID.randomUUID().toString()
-                playlist.items.forEach { createAndEnqueue(it.url, it.title.ifBlank { null }, mediaType, batchId) }
+                playlist.items.forEach { createAndEnqueue(it.url, it.title.ifBlank { null }, mediaType, batchId, quality) }
                 EnqueueResult.Batch(playlist.items.size, playlist.truncated)
             }
         }
     }
 
-    /** Stops a queued/running task. Its partial file is removed by the worker; progress is not kept. */
+    /** Stops a queued/running/paused task and removes its partial files; progress is not kept. */
     suspend fun cancel(taskId: Long) {
         // Write the status first (atomic, only if still unfinished), then stop the worker: its next save() sees Cancelled.
         if (dao.cancelIfActive(taskId, System.currentTimeMillis()) == 0) return
         workManager.cancelUniqueWork(workName(taskId))
+        // A paused task has no running worker to clean up after itself.
+        DownloadWorker.deleteTaskFiles(appContext, taskId)
     }
 
-    /** Restarts a Failed/Cancelled task from zero. */
+    /** Pauses a waiting/running task. The bytes already downloaded stay on disk. */
+    suspend fun pause(taskId: Long) {
+        if (dao.pauseIfActive(taskId, System.currentTimeMillis()) == 0) return
+        workManager.cancelUniqueWork(workName(taskId))
+    }
+
+    /** Continues a paused task from the bytes already on disk. */
+    suspend fun resume(taskId: Long) {
+        val task = dao.getById(taskId) ?: return
+        if (task.status != "Paused") return
+        dao.update(task.copy(status = "Queued", errorCode = null, updatedAt = System.currentTimeMillis()))
+        enqueueWork(taskId, ExistingWorkPolicy.REPLACE)
+    }
+
+    /** Restarts a Failed/Cancelled task from zero (any leftover partial files were already removed). */
     suspend fun retry(taskId: Long) {
         val task = dao.getById(taskId) ?: return
         if (task.status != "Failed" && task.status != "Cancelled") return
         dao.update(
             task.copy(
                 status = "Queued", errorCode = null, retryCount = 0,
-                bytesDownloaded = 0, bytesTotal = null, updatedAt = System.currentTimeMillis()
+                bytesDownloaded = 0, bytesTotal = null, quality = null, streamKey = null,
+                updatedAt = System.currentTimeMillis()
             )
         )
+        DownloadWorker.deleteTaskFiles(appContext, taskId)
         enqueueWork(taskId, ExistingWorkPolicy.REPLACE)
+    }
+
+    /**
+     * Downloads one media file link found by the in-app browser. [headers] are what the page's own player sent
+     * (Referer / User-Agent / Cookie for that host) so the server treats this like the page does.
+     * Audio files keep their format; anything else is treated as a video file.
+     */
+    /** Registers a file the app produced itself (trim/compress/extract) as a finished item in the library. */
+    suspend fun addLocalResult(title: String, destinationUri: String, mediaType: String, label: String?, sourceUrl: String): Long {
+        val now = System.currentTimeMillis()
+        return dao.insert(
+            DownloadTaskEntity(
+                sourceUrl = sourceUrl, title = title, mediaType = mediaType, requestedQuality = null, status = "Completed",
+                destinationUri = destinationUri, bytesTotal = null, bytesDownloaded = 0, quality = label, createdAt = now, updatedAt = now
+            )
+        )
+    }
+
+    suspend fun enqueueDirect(pageUrl: String, mediaUrl: String, title: String?, headers: Map<String, String>): Long {
+        val now = System.currentTimeMillis()
+        val isAudio = DirectMedia.isAudioUrl(mediaUrl)
+        val id = dao.insert(
+            DownloadTaskEntity(
+                sourceUrl = pageUrl, title = title, mediaType = if (isAudio) "audio_m4a" else "video", requestedQuality = null,
+                status = "Queued", destinationUri = null, bytesTotal = null, bytesDownloaded = 0,
+                directUrl = mediaUrl, directHeaders = DirectMedia.encodeHeaders(headers.mapValues { (k, v) -> if (k.equals("Referer", true)) v.substringBefore('?').substringBefore('#') else v }), createdAt = now, updatedAt = now
+            )
+        )
+        enqueueWork(id, ExistingWorkPolicy.KEEP)
+        return id
     }
 
     suspend fun clearFinished() = dao.clearFinished()
 
-    private suspend fun createAndEnqueue(url: String, title: String?, mediaType: String, batchId: String?): Long {
+    private suspend fun createAndEnqueue(url: String, title: String?, mediaType: String, batchId: String?, quality: String? = null): Long {
         val now = System.currentTimeMillis()
         val id = dao.insert(
             DownloadTaskEntity(
-                sourceUrl = url, title = title, mediaType = mediaType, requestedQuality = null,
+                sourceUrl = url, title = title, mediaType = mediaType, requestedQuality = quality,
                 status = "Queued", destinationUri = null, bytesTotal = null, bytesDownloaded = 0,
                 batchId = batchId, createdAt = now, updatedAt = now
             )

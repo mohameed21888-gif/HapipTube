@@ -1,0 +1,21 @@
+{
+  "id": "facebook", "version": 1, "engine": 1, "displayName": "Facebook",
+  "hosts": ["facebook.com", "fb.watch"],
+  "allowedHosts": ["facebook.com", "fb.watch", "fbcdn.net", "fbsbx.com"],
+  "match": "^https?://(?:www\\.|m\\.|web\\.|mbasic\\.)?(?:facebook\\.com/\\S+|fb\\.watch/\\S+)",
+  "groups": [],
+  "steps": [
+    { "op": "http", "url": "{url}", "as": "text", "into": "page", "ua": "desktop", "headers": { "Accept-Language": "en-US,en;q=0.9" } },
+    { "op": "extract", "from": "page", "regex": "\"browser_native_hd_url\":\"([^\"]+)\"", "unescape": "json", "optional": true, "into": "hd" },
+    { "op": "extract", "from": "page", "regex": "\"browser_native_sd_url\":\"([^\"]+)\"", "unescape": "json", "optional": true, "into": "sd" }
+  ],
+  "result": {
+    "title": "Facebook video",
+    "cookies": true,
+    "headers": { "Referer": "https://www.facebook.com/" },
+    "candidates": [
+      { "url": "{hd}", "label": "عالية" },
+      { "url": "{sd}", "label": "عادية" }
+    ]
+  }
+}

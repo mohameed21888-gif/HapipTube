@@ -1,93 +1,300 @@
 package com.hapiptube.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import com.hapiptube.app.data.download.DownloadRepository
+import com.hapiptube.app.data.extractor.MediaExtractorAdapter.VideoCard
+import com.hapiptube.app.data.local.DownloadTaskEntity
+import com.hapiptube.app.data.sources.ClipboardLinkInbox
+import com.hapiptube.app.data.sources.LinkExtractor
 import com.hapiptube.app.data.sources.SharedLinkInbox
-import com.hapiptube.app.player.PlayerConnection
+import com.hapiptube.app.data.sources.SourceRegistry
+import com.hapiptube.app.ui.components.QualitySheet
+import com.hapiptube.app.ui.components.Thumbnail
+import com.hapiptube.app.ui.design.UiSettings
+import com.hapiptube.app.ui.theme.Hapip
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Placeholder shell for the app's main structure (HapipTube_SKILL.md §3):
- * الرئيسية/التنزيلات، المكتبة والمشغل، مركز المشاهدة والاستماع، الإعدادات.
- * Each tab is a stub — real screens land in Phase 4 onward, one at a time.
+ * Home tab. One smart field: a link starts the download flow (quality sheet); plain words search YouTube.
+ * Which sections appear below it is the user's "home content" choice (7 modes, see HomeMode).
  */
 @Composable
-fun HomeScreen() {
-    var selectedTab by remember { mutableIntStateOf(0) }
+fun HomeTab(onOpenDownloads: () -> Unit) {
+    val repository = DownloadRepository.getInstance(LocalContext.current)
+    val scope = rememberCoroutineScope()
+    val mode by UiSettings.home.collectAsState()
+    val tasks by repository.observeAll().collectAsState(initial = emptyList())
+    val clipboard = LocalClipboardManager.current
 
-    // A link shared from another app always lands on the downloads tab, wherever the user was.
+    var text by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var sheetUrl by remember { mutableStateOf<String?>(null) }
+    var results by remember { mutableStateOf<List<VideoCard>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var trending by remember { mutableStateOf<List<VideoCard>?>(null) }
+    var trendingError by remember { mutableStateOf(false) }
+
+    // A link shared / opened from another app: show the quality sheet straight away.
     val sharedLink by SharedLinkInbox.link.collectAsState()
-    LaunchedEffect(sharedLink) { if (sharedLink != null) selectedTab = 0 }
+    LaunchedEffect(sharedLink) {
+        sharedLink?.let { text = it; sheetUrl = it; SharedLinkInbox.consume() }
+    }
+    val clipLink by ClipboardLinkInbox.link.collectAsState()
+    val detect by UiSettings.clipboardDetect.collectAsState()
 
-    val tabs = listOf(
-        TabItem("التنزيلات", Icons.Filled.CloudDownload),
-        TabItem("المكتبة", Icons.Filled.LibraryMusic),
-        TabItem("مشاهدة واستماع", Icons.Filled.Headphones),
-        TabItem("الإعدادات", Icons.Filled.Settings)
-    )
+    LaunchedEffect(message) { if (message != null) { delay(4000); message = null } }
 
-    UpdateDialog()
+    LaunchedEffect(mode.trending) {
+        if (mode.trending && trending == null) {
+            try {
+                trending = repository.trending()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                trendingError = true
+            }
+        }
+    }
 
-    // Connect to the playback service at startup so the first tap on a track is never dropped.
-    val appContext = LocalContext.current
-    LaunchedEffect(Unit) { PlayerConnection.getInstance(appContext) }
+    fun submit() {
+        val input = text.trim()
+        if (input.isEmpty()) return
+        val link = LinkExtractor.firstUrl(input)
+        if (link != null) {
+            sheetUrl = link
+        } else if (mode.search) {
+            searching = true; message = null
+            scope.launch {
+                try {
+                    results = repository.search(input)
+                    if (results.isNullOrEmpty()) message = "لا توجد نتائج"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    message = "مشكلة في الاتصال، حاول مرة أخرى"
+                } catch (e: Exception) {
+                    message = "تعذّر البحث الآن"
+                } finally {
+                    searching = false
+                }
+            }
+        } else {
+            message = "الصق رابط فيديو أو قائمة تشغيل"
+        }
+    }
 
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
-                tabs.forEachIndexed { index, tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) }
-                    )
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("ماذا تريد أن تنزّل اليوم؟", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    if (mode.search) "الصق رابطًا أو ابحث بالاسم، وسنجهّز لك الجودات." else "الصق رابط فيديو أو قائمة تشغيل، وسنجهّز لك الجودات.",
+                    color = Hapip.extras.palette.muted
+                )
+            }
+        }
+
+        if (detect && clipLink != null) {
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = Hapip.extras.palette.surface2)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("وجدنا رابطًا منسوخًا", style = MaterialTheme.typography.titleSmall)
+                        Text(clipLink ?: "", maxLines = 1, color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall)
+                        Row {
+                            TextButton(onClick = { val l = clipLink; ClipboardLinkInbox.dismiss(); if (l != null) { text = l; sheetUrl = l } }) { Text("تنزيل") }
+                            TextButton(onClick = { ClipboardLinkInbox.dismiss() }) { Text("تجاهل") }
+                        }
+                    }
                 }
             }
         }
-    ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (selectedTab == 0) {
-                DownloadsScreen()
-            } else if (selectedTab == 1) {
-                LibraryScreen(onPlayStarted = { selectedTab = 2 })
-            } else if (selectedTab == 2) {
-                PlayerScreen()
-            } else if (selectedTab == 3) {
-                SourcesScreen()
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(text = "HapipTube — " + tabs[selectedTab].label + " (قيد البناء)")
+
+        item {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text(if (mode.search) "الصق رابطًا أو ابحث بالاسم" else "الصق رابط فيديو أو قائمة تشغيل") },
+                leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (text.isNotEmpty()) {
+                            IconButton(onClick = { text = ""; results = null; message = null }) {
+                                Icon(Icons.Filled.Close, contentDescription = "مسح الحقل")
+                            }
+                        } else {
+                            IconButton(onClick = { clipboard.getText()?.text?.let { text = it } }) {
+                                Icon(Icons.Filled.ContentPaste, contentDescription = "لصق")
+                            }
+                        }
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { submit() }),
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        item {
+            val isLink = LinkExtractor.firstUrl(text) != null
+            Button(onClick = { submit() }, enabled = text.isNotBlank() && !searching, modifier = Modifier.fillMaxWidth()) {
+                Text(if (isLink || !mode.search) "تنزيل" else "بحث")
+            }
+        }
+        message?.let { item { Text(it, color = Hapip.extras.accent) } }
+
+        if (searching) item { Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+
+        results?.takeIf { it.isNotEmpty() }?.let { list ->
+            item { SectionHeader("نتائج البحث", "إغلاق") { results = null } }
+            items(list, key = { "r-" + it.url }) { card -> VideoRow(card) { sheetUrl = card.url } }
+        }
+
+        if (mode.platforms) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader("المنصات المدعومة")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(SourceRegistry.all, key = { it.id }) { source ->
+                            AssistChip(onClick = {}, label = { Text(source.displayName + if (source.supported) "" else " · قريبًا") }, enabled = source.supported)
+                        }
+                    }
                 }
             }
+        }
+
+        if (mode.recent) {
+            item { SectionHeader("آخر التنزيلات", "عرض الكل", onOpenDownloads) }
+            val recent = tasks.take(5)
+            if (recent.isEmpty()) item { Text("لا توجد تنزيلات بعد.", color = Hapip.extras.palette.muted) }
+            else items(recent, key = { "t-" + it.id }) { RecentRow(it) }
+        }
+
+        if (mode.trending) {
+            item { SectionHeader("الرائج الآن", "يوتيوب") }
+            val list = trending
+            when {
+                list != null -> items(list.take(10), key = { "tr-" + it.url }) { card -> VideoRow(card) { sheetUrl = card.url } }
+                trendingError -> item { Text("قائمة الرائج غير متاحة حاليًا.", color = Hapip.extras.palette.muted) }
+                else -> item { Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+            }
+        }
+    }
+
+    sheetUrl?.let { url ->
+        QualitySheet(url = url, onDismiss = { sheetUrl = null }, onResult = { message = it; text = "" })
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        if (action != null) {
+            Text(
+                action, style = MaterialTheme.typography.labelLarge, color = Hapip.extras.accent,
+                modifier = if (onAction != null) Modifier.clickable(onClick = onAction) else Modifier
+            )
         }
     }
 }
 
-private data class TabItem(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+@Composable
+private fun VideoRow(card: VideoCard, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Thumbnail(card.thumbnailUrl, modifier = Modifier.width(120.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(card.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                listOfNotNull(card.uploader, card.durationSeconds?.let(::formatDuration)).joinToString(" · "),
+                maxLines = 1, style = MaterialTheme.typography.bodySmall, color = Hapip.extras.palette.muted
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentRow(task: DownloadTaskEntity) {
+    Card(colors = CardDefaults.cardColors(containerColor = Hapip.extras.palette.surface), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(task.title ?: task.sourceUrl, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                statusText(task) + (task.quality?.let { " · $it" } ?: ""),
+                style = MaterialTheme.typography.bodySmall, color = Hapip.extras.palette.muted
+            )
+        }
+    }
+}
+
+internal fun statusText(task: DownloadTaskEntity): String = when (task.status) {
+    "Queued" -> "في الانتظار"
+    "Resolving" -> "جارٍ قراءة الرابط"
+    "Downloading" -> if ((task.bytesTotal ?: 0L) > 0L) "جارٍ التنزيل ${(task.bytesDownloaded * 100 / task.bytesTotal!!).toInt()}%" else "جارٍ التنزيل"
+    "Verifying" -> "جارٍ الدمج/المعالجة"
+    "Paused" -> "متوقف مؤقتًا"
+    "Retrying" -> "إعادة المحاولة"
+    "Completed" -> "اكتمل"
+    "Cancelled" -> "أُلغي"
+    "Failed" -> "فشل"
+    else -> task.status
+}
+
+internal fun formatDuration(seconds: Long): String {
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}

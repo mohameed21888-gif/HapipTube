@@ -28,7 +28,7 @@ import com.google.common.util.concurrent.ListenableFuture
  *
  * All methods run on the main thread (the Looper passed to SimpleBasePlayer), as MediaPlayer requires.
  *
- * Known gaps (recorded in TRACKING): no pause on headphone unplug, no Shuffle mode flag (the UI shuffles the
+ * Known gaps (recorded in TRACKING): no Shuffle mode flag (the UI shuffles the
  * list before handing it over), no queue move/reorder, no PiP/Cast.
  */
 @UnstableApi
@@ -52,6 +52,27 @@ class HapipPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
     private var startPositionMs = 0L
     private var videoSize = VideoSize.UNKNOWN
     private var surface: Surface? = null
+
+    // ---- headphones unplugged / Bluetooth dropped: pause instead of blasting the speaker ----
+    private val noisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: android.content.Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && playWhenReady) {
+                resumeOnFocusGain = false
+                updatePlayWhenReady(false)
+            }
+        }
+    }
+    private var noisyRegistered = false
+    private fun registerNoisy() {
+        if (noisyRegistered) return
+        context.applicationContext.registerReceiver(noisyReceiver, android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        noisyRegistered = true
+    }
+    private fun unregisterNoisy() {
+        if (!noisyRegistered) return
+        try { context.applicationContext.unregisterReceiver(noisyReceiver) } catch (e: Exception) { /* already gone */ }
+        noisyRegistered = false
+    }
 
     // ---- audio focus ----
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -160,6 +181,7 @@ class HapipPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
     }
 
     override fun handleRelease(): ListenableFuture<*> {
+        unregisterNoisy()
         releaseMediaPlayer()
         abandonFocus()
         items = emptyList()
@@ -257,7 +279,7 @@ class HapipPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
 
         val uri = items[index].localConfiguration?.uri
         if (uri == null) {
-            failWith("عنصر التشغيل مفيهوش مسار ملف", null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
+            failWith("عنصر التشغيل بلا مسار ملف", null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
             return
         }
 
@@ -312,6 +334,11 @@ class HapipPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
     private fun onCompleted() {
         val last = currentIndex >= items.size - 1
         when {
+            // "Don't continue" (D-016 item 14): finish this item, then wait. The next item is loaded but paused.
+            com.hapiptube.app.player.PlayerPrefs.stopAfterCurrent(context) -> {
+                abandonFocus()
+                if (!last) { playWhenReady = false; loadIndex(currentIndex + 1, 0) } else { ended = true; playWhenReady = false }
+            }
             repeatMode == Player.REPEAT_MODE_ONE -> loadIndex(currentIndex, 0)
             !last -> loadIndex(currentIndex + 1, 0)
             repeatMode == Player.REPEAT_MODE_ALL -> loadIndex(0, 0)
@@ -325,6 +352,7 @@ class HapipPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
     }
 
     private fun updatePlayWhenReady(value: Boolean) {
+        if (value) registerNoisy()
         playWhenReady = value
         val player = mediaPlayer
         if (value) {

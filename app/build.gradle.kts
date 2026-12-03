@@ -127,6 +127,10 @@ dependencies {
     // when using a custom player that you want to connect to a MediaSession"), not a workaround.
     implementation("androidx.media3:media3-session:1.10.1")
     implementation("androidx.media3:media3-common:1.10.1")
+    // Trim / compress / extract audio (D-016 item 7). Transformer is the one media3 module that brings the ExoPlayer
+    // decoding stack with it; playback itself still uses HapipPlayer (D-011), this is only used for editing files.
+    implementation("androidx.media3:media3-transformer:1.10.1")
+    implementation("androidx.media3:media3-effect:1.10.1")
     // media3-ui intentionally absent: D-011 says session + common ONLY. It is View/AppCompat based and
     // the UI here is Compose, so it would only add weight. (Fixed 2026-11-29: it had slipped in.)
 

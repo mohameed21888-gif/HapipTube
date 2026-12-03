@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Phase 7: UpdateInstaller saves the verified update APK in updates/ and hands it to the system installer. -->
-    <external-files-path name="updates" path="updates/" />
-    <external-files-path name="downloads" path="downloads/" />
+    <!-- UpdateInstaller saves the verified update APK in the app's private files/updates/ and hands it to the system installer.
+         Nothing else is shared through this provider (phase 6 audit: the unused external "downloads/" entry was removed). -->
+    <files-path name="updates" path="updates/" />
 </paths>

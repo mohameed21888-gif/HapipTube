@@ -16,7 +16,21 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        session = MediaSession.Builder(this, HapipPlayer(this)).build()
+        session = MediaSession.Builder(this, HapipPlayer(this)).setCallback(TrustedControllersOnly()).build()
+    }
+
+    /**
+     * The service must be exported so the system (notification, lock screen, Bluetooth, Assistant) can reach it, but
+     * an arbitrary installed app must not be able to connect and queue files into our player (audit, phase 6).
+     * media3 marks the system's controllers as "trusted"; our own app connects from the same package.
+     */
+    private inner class TrustedControllersOnly : MediaSession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+            if (controller.packageName == packageName || controller.isTrusted || session.isMediaNotificationController(controller)) {
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+            } else {
+                MediaSession.ConnectionResult.reject()
+            }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

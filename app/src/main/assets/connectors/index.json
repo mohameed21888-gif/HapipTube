@@ -1,0 +1,8 @@
+{
+  "connectors": [
+    { "id": "x", "version": 1, "engine": 1, "file": "x.json" },
+    { "id": "tiktok", "version": 1, "engine": 1, "file": "tiktok.json" },
+    { "id": "instagram", "version": 1, "engine": 1, "file": "instagram.json" },
+    { "id": "facebook", "version": 1, "engine": 1, "file": "facebook.json" }
+  ]
+}

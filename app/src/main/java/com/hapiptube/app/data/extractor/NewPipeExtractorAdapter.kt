@@ -3,9 +3,14 @@ package com.hapiptube.app.data.extractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.kiosk.KioskInfo
+import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.StreamingService
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
@@ -36,7 +41,9 @@ class NewPipeExtractorAdapter : MediaExtractorAdapter {
             MediaExtractorAdapter.ResolvedMedia(
                 title = info.name.orEmpty(),
                 durationSeconds = info.duration.takeIf { it > 0 },
-                videoStreams = info.videoStreams.orEmpty().mapNotNull(::toVideoOption),
+                // YouTube (visionOS client) gives mostly adaptive formats: picture-only streams in videoOnlyStreams plus
+                // separate audio. Reading videoStreams alone (muxed) was the root cause of "no quality available".
+                videoStreams = (info.videoStreams.orEmpty() + info.videoOnlyStreams.orEmpty()).mapNotNull(::toVideoOption),
                 audioStreams = info.audioStreams.orEmpty().mapNotNull(::toAudioOption)
             )
         }
@@ -80,6 +87,41 @@ class NewPipeExtractorAdapter : MediaExtractorAdapter {
             }
         }
 
+    override suspend fun search(query: String): List<MediaExtractorAdapter.VideoCard> =
+        withContext(Dispatchers.IO) {
+            try {
+                val extractor = ServiceList.YouTube.getSearchExtractor(query.trim())
+                extractor.fetchPage()
+                SearchInfo.getInfo(extractor).relatedItems.orEmpty()
+                    .filterIsInstance<StreamInfoItem>()
+                    .map(::toCard)
+            } catch (e: ExtractionException) {
+                throw MediaExtractorAdapter.ExtractionFailedException("تعذّر البحث الآن", e)
+            }
+        }
+
+    override suspend fun trending(): List<MediaExtractorAdapter.VideoCard> =
+        withContext(Dispatchers.IO) {
+            try {
+                val extractor = ServiceList.YouTube.getKioskList().getDefaultKioskExtractor()
+                extractor.fetchPage()
+                KioskInfo.getInfo(extractor).relatedItems.orEmpty().map(::toCard)
+            } catch (e: ExtractionException) {
+                throw MediaExtractorAdapter.ExtractionFailedException("قائمة الرائج غير متاحة حاليًا", e)
+            }
+        }
+
+    private fun toCard(item: StreamInfoItem) = MediaExtractorAdapter.VideoCard(
+        url = item.url,
+        title = item.name.orEmpty(),
+        uploader = item.uploaderName,
+        durationSeconds = item.duration.takeIf { it > 0 },
+        // A mid-size thumbnail: sharp enough for a list row without downloading the biggest variant.
+        thumbnailUrl = item.thumbnails.orEmpty().let { list ->
+            (list.firstOrNull { it.height in 150..400 } ?: list.lastOrNull())?.url
+        }
+    )
+
     /**
      * Only plain progressive HTTP streams with a real URL can be handed to a straight OkHttp
      * download. DASH/HLS entries carry manifest content (not a file URL) and would download a
@@ -88,16 +130,27 @@ class NewPipeExtractorAdapter : MediaExtractorAdapter {
     private fun isDirectlyDownloadable(stream: Stream): Boolean =
         stream.isUrl && stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
 
+    /** The visionOS client's streaming URLs carry "&c=VISIONOS" and are only served to its own User-Agent. */
+    private fun userAgentFor(url: String): String? =
+        if (YoutubeParsingHelper.isVisionOsStreamingUrl(url)) YoutubeParsingHelper.getVisionOsUserAgent(null) else null
+
     private fun toVideoOption(stream: VideoStream): MediaExtractorAdapter.StreamOption? {
         if (!isDirectlyDownloadable(stream)) return null
         val url = stream.content ?: return null
+        val height = stream.height.takeIf { it > 0 }
+            ?: stream.resolution.orEmpty().takeWhile(Char::isDigit).toIntOrNull() ?: 0
         return MediaExtractorAdapter.StreamOption(
             label = stream.resolution.orEmpty().ifBlank { "جودة غير معروفة" },
             mimeType = stream.format?.mimeType.orEmpty(),
-            approxSizeBytes = null, // NewPipeExtractor does not expose a size without a HEAD probe --
-                                    // left null rather than invented (HapipTube_SKILL.md product rule).
+            approxSizeBytes = null, // size comes from a Range probe at download time, never invented here.
             streamUrl = url,
-            fileExtension = stream.format?.suffix.orEmpty().ifBlank { "mp4" }
+            fileExtension = stream.format?.suffix.orEmpty().ifBlank { "mp4" },
+            itag = stream.itag,
+            videoOnly = stream.isVideoOnly,
+            height = height,
+            fps = stream.fps.coerceAtLeast(0),
+            codec = stream.codec,
+            userAgent = userAgentFor(url)
         )
     }
 
@@ -111,7 +164,10 @@ class NewPipeExtractorAdapter : MediaExtractorAdapter {
             approxSizeBytes = null,
             streamUrl = url,
             fileExtension = stream.format?.suffix.orEmpty().ifBlank { "m4a" },
-            bitrateKbps = kbps
+            bitrateKbps = kbps,
+            itag = stream.itag,
+            codec = stream.codec,
+            userAgent = userAgentFor(url)
         )
     }
 }

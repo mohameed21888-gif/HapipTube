@@ -41,6 +41,15 @@ object DownloadNotifications {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, progressPercent, progressPercent <= 0)
+            // Privacy (phase 6 audit): on the lock screen show a generic text, not the title of what is being downloaded.
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setContentTitle("HapipTube")
+                    .setContentText("تنزيل جارٍ")
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .build()
+            )
             .build()
 
     /**

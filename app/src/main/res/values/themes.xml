@@ -8,4 +8,12 @@
         <item name="android:statusBarColor">@color/hapiptube_window_background</item>
         <item name="android:navigationBarColor">@color/hapiptube_window_background</item>
     </style>
+
+    <!-- Share window: see-through so the quality sheet floats over the app the user came from. -->
+    <style name="Theme.HapipTube.Share" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
 </resources>

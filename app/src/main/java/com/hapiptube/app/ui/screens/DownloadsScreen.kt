@@ -15,6 +15,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import com.hapiptube.app.ui.theme.Hapip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -34,8 +38,8 @@ import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Phase 4 downloads tab: paste a link, pick video/MP3, watch the queue. Functional, not final design
- * (the visual identity pass owns styling). A video link creates one task; a playlist link creates one per video.
+ * Downloads tab: the queue (progress, pause/resume, cancel, retry). Adding downloads happens from Home / the share
+ * sheet / the browser through the quality sheet, so there is no input field here any more.
  */
 @Composable
 fun DownloadsScreen() {
@@ -43,77 +47,25 @@ fun DownloadsScreen() {
     val tasks by repository.observeAll().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
 
-    var url by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-
-    // A link shared/opened from another app pre-fills the field; the user still chooses video or MP3.
-    val sharedLink by SharedLinkInbox.link.collectAsState()
-    LaunchedEffect(sharedLink) {
-        sharedLink?.let {
-            url = it
-            message = null
-            SharedLinkInbox.consume()
-        }
-    }
-
-    fun submit(mediaType: String) {
-        if (url.isBlank() || busy) return
-        busy = true
-        message = null
-        scope.launch {
-            try {
-                message = when (val result = repository.enqueueFromUrl(url, mediaType)) {
-                    is DownloadRepository.EnqueueResult.Unsupported ->
-                        "الرابط ده مش مدعوم (لازم رابط فيديو أو قائمة تشغيل من مصدر مدعوم)"
-                    is DownloadRepository.EnqueueResult.KnownUnsupported ->
-                        "${result.displayName} مش مدعوم حاليًا (مفيش محرك استخراج ليه). المدعوم: يوتيوب، ساوندكلاود، باندكامب"
-                    is DownloadRepository.EnqueueResult.Single -> {
-                        url = ""
-                        "اتضاف للطابور"
-                    }
-                    is DownloadRepository.EnqueueResult.Batch -> {
-                        url = ""
-                        "اتضاف ${result.count} عنصر للطابور" +
-                            if (result.truncated) " (الحد الأقصى، باقي القائمة لم يُضَف)" else ""
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IOException) {
-                message = "مشكلة في الاتصال، جرّب تاني"
-            } catch (e: Exception) {
-                message = "تعذّر قراءة الرابط"
-            } finally {
-                busy = false
-            }
-        }
-    }
-
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        OutlinedTextField(
-            value = url,
-            onValueChange = { url = it },
-            label = { Text("الصق رابط فيديو أو قائمة تشغيل") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { submit("video") }, enabled = !busy && url.isNotBlank()) { Text("تنزيل فيديو") }
-            OutlinedButton(onClick = { submit("audio") }, enabled = !busy && url.isNotBlank()) { Text("استخراج MP3") }
-            TextButton(onClick = { scope.launch { repository.clearFinished() } }) { Text("مسح المنتهي") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("التنزيلات", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            TextButton(onClick = { scope.launch { repository.clearFinished() } }) { Text("مسح الفاشل والملغي") }
         }
-        message?.let { Text(it) }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (tasks.isEmpty()) {
+            Text("لا توجد تنزيلات. الصق رابطًا من الرئيسية لتبدأ.", color = Hapip.extras.palette.muted)
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 120.dp)) {
             items(tasks, key = { it.id }) { task ->
                 TaskCard(
                     task = task,
                     onCancel = { scope.launch { repository.cancel(task.id) } },
-                    onRetry = { scope.launch { repository.retry(task.id) } }
+                    onRetry = { scope.launch { repository.retry(task.id) } },
+                    onPause = { scope.launch { repository.pause(task.id) } },
+                    onResume = { scope.launch { repository.resume(task.id) } }
                 )
             }
         }
@@ -121,21 +73,28 @@ fun DownloadsScreen() {
 }
 
 @Composable
-private fun TaskCard(task: DownloadTaskEntity, onCancel: () -> Unit, onRetry: () -> Unit) {
+private fun TaskCard(task: DownloadTaskEntity, onCancel: () -> Unit, onRetry: () -> Unit, onPause: () -> Unit, onResume: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(task.title ?: task.sourceUrl, maxLines = 2)
-            Text(statusLabel(task) + if (task.mediaType == "audio") " · MP3" else "")
+            Text(
+                statusLabel(task) + when (task.mediaType) {
+                    "audio" -> " · MP3"
+                    "audio_m4a" -> " · M4A"
+                    else -> task.quality?.let { " · $it" } ?: ""
+                }
+            )
 
             if (task.status == "Completed") {
                 Text(
-                    if (task.destinationUri?.startsWith("content:") == true) "محفوظ في مكتبة الجهاز (HapipTube)"
-                    else "محفوظ في مجلد التطبيق الخاص (أندرويد أقدم من 10)"
+                    if (task.destinationUri?.contains("/Android/data/") == true)
+                        "محفوظ في مجلد التطبيق الخاص — اسمح للتطبيق بالوصول للتخزين ليظهر في مكتبة الجهاز"
+                    else "محفوظ في مكتبة الجهاز (HapipTube)"
                 )
             }
 
             val total = task.bytesTotal
-            if (task.status == "Downloading" && total != null && total > 0) {
+            if ((task.status == "Downloading" || task.status == "Paused") && total != null && total > 0) {
                 LinearProgressIndicator(
                     progress = { (task.bytesDownloaded.toFloat() / total).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth()
@@ -143,8 +102,17 @@ private fun TaskCard(task: DownloadTaskEntity, onCancel: () -> Unit, onRetry: ()
             }
 
             when (task.status) {
-                "Queued", "Resolving", "Downloading", "Verifying", "Retrying" ->
-                    TextButton(onClick = onCancel) { Text("إلغاء") }
+                "Queued", "Resolving", "Downloading", "Retrying" ->
+                    Row {
+                        TextButton(onClick = onPause) { Text("إيقاف مؤقت") }
+                        TextButton(onClick = onCancel) { Text("إلغاء") }
+                    }
+                "Verifying" -> TextButton(onClick = onCancel) { Text("إلغاء") }
+                "Paused" ->
+                    Row {
+                        TextButton(onClick = onResume) { Text("استئناف") }
+                        TextButton(onClick = onCancel) { Text("إلغاء") }
+                    }
                 "Failed", "Cancelled" ->
                     TextButton(onClick = onRetry) { Text("إعادة المحاولة") }
             }
@@ -156,14 +124,18 @@ private fun statusLabel(task: DownloadTaskEntity): String = when (task.status) {
     "Queued" -> "في الانتظار"
     "Resolving" -> "جارٍ قراءة الرابط"
     "Downloading" -> "جارٍ التنزيل"
-    "Verifying" -> "جارٍ التحقق/المعالجة"
+    "Verifying" -> "جارٍ الدمج/المعالجة"
+    "Paused" -> "متوقف مؤقتًا"
     "Retrying" -> "إعادة محاولة بعد خطأ في الشبكة"
     "Completed" -> "تم"
     "Cancelled" -> "أُلغي"
     "Failed" -> "فشل" + when (task.errorCode) {
         "ExtractionFailed" -> " (تعذّر استخراج الرابط)"
         "EncodingFailed" -> " (فشل تحويل MP3)"
-        "NoMatchingStream" -> " (مفيش جودة متاحة للتنزيل المباشر)"
+        "Mp3Unavailable" -> " (ترميز MP3 غير متاح على هذا الجهاز، نزّل الصوت الأصلي M4A)"
+        "NoMatchingStream" -> " (لا توجد جودة مناسبة لهاتفك لهذا الرابط)"
+        "MergeFailed" -> " (تعذّر دمج الصورة مع الصوت)"
+        "NoSpace" -> " (المساحة لا تكفي)"
         "Network" -> " (الشبكة)"
         else -> ""
     }

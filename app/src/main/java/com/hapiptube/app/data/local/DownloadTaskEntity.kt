@@ -27,6 +27,14 @@ data class DownloadTaskEntity(
     val errorCode: String? = null,
     /** Groups the tasks created from one playlist paste (null for a single video). Added in DB v2. */
     val batchId: String? = null,
+    /** Label of the quality actually being downloaded ("1080p", "720p60"); shown in the UI and in the file name. Added in DB v3. */
+    val quality: String? = null,
+    /** Which exact streams were chosen (see QualityPlanner.Plan.streamKey); lets a paused task continue the same bytes. Added in DB v3. */
+    val streamKey: String? = null,
+    /** A direct media file link found by the in-app browser (skips the extractors). Added in DB v4. */
+    val directUrl: String? = null,
+    /** Request headers for [directUrl] (Referer, User-Agent, Cookie) as a JSON object string. Added in DB v4. */
+    val directHeaders: String? = null,
     val createdAt: Long,
     val updatedAt: Long
 )

@@ -40,14 +40,14 @@ object UpdateChecker {
             client.newCall(request).execute().use { response ->
                 when {
                     response.code == 404 -> return@withContext UpdateCheckResult.Failed(
-                        "مفيش إصدار منشور لسه (أو المستودع خاص — لازم يكون عام عشان التحديث يشتغل)"
+                        "لا يوجد إصدار منشور بعد (أو أن المستودع خاص، ويجب أن يكون عامًا ليعمل التحديث)"
                     )
                     response.code == 403 || response.code == 429 -> return@withContext UpdateCheckResult.Failed(
-                        "GitHub رفض الطلب مؤقتًا (حد الطلبات). جرّب بعد شوية"
+                        "رفض GitHub الطلب مؤقتًا (حد الطلبات). جرّب بعد قليل"
                     )
                     !response.isSuccessful -> return@withContext UpdateCheckResult.Failed("خطأ من GitHub: ${response.code}")
                 }
-                val body = response.body?.string() ?: return@withContext UpdateCheckResult.Failed("رد فاضي من GitHub")
+                val body = response.body?.string() ?: return@withContext UpdateCheckResult.Failed("رد فارغ من GitHub")
                 val json = JSONObject(body)
                 val assets = json.optJSONArray("assets")
                 val list = buildList {
@@ -67,9 +67,9 @@ object UpdateChecker {
                 if (offer == null) UpdateCheckResult.UpToDate else UpdateCheckResult.Available(offer)
             }
         } catch (e: IOException) {
-            UpdateCheckResult.Failed("مفيش اتصال بالإنترنت أو GitHub مش متاح")
+            UpdateCheckResult.Failed("لا يوجد اتصال بالإنترنت أو أن GitHub غير متاح")
         } catch (e: org.json.JSONException) {
-            UpdateCheckResult.Failed("رد GitHub مش مفهوم")
+            UpdateCheckResult.Failed("رد GitHub غير مفهوم")
         }
     }
 }

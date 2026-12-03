@@ -39,7 +39,7 @@ class PcmAudioDecoder {
             extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
         } ?: run {
             extractor.release()
-            throw AudioEncoderAdapter.EncodingFailedException("الملف المصدر مفيهوش مسار صوت")
+            throw AudioEncoderAdapter.EncodingFailedException("الملف المصدر لا يحتوي مسار صوت")
         }
 
         extractor.selectTrack(audioTrackIndex)

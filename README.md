@@ -1,10 +1,10 @@
-# HapipTube — حالة المشروع: مراحل 1-3 + جاهزية CI/CD
+# HapipTube — حالة المشروع: مراحل 1-8 + محرك تنزيل v2 (راجع 03_TRACKING.md للحالة الفعلية)
 
 تطبيق Android Native (Kotlin + Compose + Room) لإدارة الوسائط — توزيع شخصي/عائلي فقط (D-006).
 المرجع الكامل: HapipTube_SKILL.md / INSTRUCTIONS.md / TRACKING.md.
 
 ## اللي موجود فعليًا
-- هيكل Gradle كامل + Gradle wrapper (8.9) + Room (Entity/DAO/Database) + Compose shell (4 تبويبات، محتواها placeholder).
+- هيكل Gradle كامل + Gradle wrapper (8.14.3) + Room (Entity/DAO/Database) + Compose shell (4 تبويبات، محتواها placeholder).
 - استخراج الروابط: NewPipeExtractor خلف `MediaExtractorAdapter` (D-009).
 - تنزيل فعلي بـ `DownloadWorker` (WorkManager + Foreground Service من نوع dataSync) + ترميز MP3 بـ MediaCodec + LAME (D-010).
 - `.github/`: Dependabot + build-check + دمج تلقائي لـ patch/minor + نشر تلقائي (D-012) — الإعداد اليدوي في `CI-CD-SETUP.md`.

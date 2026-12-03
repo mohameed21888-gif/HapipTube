@@ -21,8 +21,9 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # Allow-list, not "not major": an empty/unknown update-type must NOT auto-merge.
+      # GitHub Actions updates are excluded on purpose: the release job runs them next to the signing secrets, so a human reads those PRs.
       - name: Enable auto-merge for patch/minor updates
-        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        if: steps.metadata.outputs.package-ecosystem != 'github_actions' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor')
         run: gh pr merge --auto --merge "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}

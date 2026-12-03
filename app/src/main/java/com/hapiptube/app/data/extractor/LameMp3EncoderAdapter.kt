@@ -95,7 +95,7 @@ class LameMp3EncoderAdapter(
                     }
                 }
                 if (lame == null) {
-                    throw AudioEncoderAdapter.EncodingFailedException("الملف المصدر مفيهوش بيانات صوت قابلة للترميز")
+                    throw AudioEncoderAdapter.EncodingFailedException("الملف المصدر لا يحتوي بيانات صوت قابلة للترميز")
                 }
             } catch (e: AudioEncoderAdapter.EncodingFailedException) {
                 destinationMp3File.delete()
@@ -103,6 +103,12 @@ class LameMp3EncoderAdapter(
             } catch (e: CancellationException) {
                 destinationMp3File.delete()
                 throw e
+            } catch (e: LinkageError) {
+                // UnsatisfiedLinkError / NoClassDefFoundError / ExceptionInInitializerError: the native LAME library could not
+                // be loaded on this device (missing ABI, 16 KB page size...). These are Errors, not Exceptions, so without
+                // this branch the whole app would crash on the first MP3.
+                destinationMp3File.delete()
+                throw AudioEncoderAdapter.EncodingFailedException("مكتبة MP3 الأصلية غير متاحة على هذا الجهاز", e)
             } catch (e: Exception) {
                 destinationMp3File.delete()
                 throw AudioEncoderAdapter.EncodingFailedException("فشل ترميز MP3 أثناء المعالجة", e)
