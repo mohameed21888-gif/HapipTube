@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.hapiptube.app.data.sources.SharedLinkInbox
 import com.hapiptube.app.player.PlayerConnection
 import com.hapiptube.app.ui.components.AppNav
