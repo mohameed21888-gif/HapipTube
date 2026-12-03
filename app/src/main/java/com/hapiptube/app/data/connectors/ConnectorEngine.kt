@@ -228,7 +228,7 @@ class ConnectorEngine(baseClient: OkHttpClient = defaultClient()) {
     /** Decodes the inside of a JSON string literal (&, \/, \") found in page source. */
     private fun unescapeJsonString(raw: String): String = JSONArray("[\"$raw\"]").getString(0)
 
-    private val TEMPLATE = Regex("\\{([^{}]+)}")
+    private val TEMPLATE = Regex("\\{([^{}]+)\\}")
 
     private fun render(template: String, vars: Map<String, Any?>): String =
         TEMPLATE.replace(template) { m ->
