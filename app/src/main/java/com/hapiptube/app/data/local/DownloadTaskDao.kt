@@ -36,6 +36,15 @@ interface DownloadTaskDao {
     @Query("DELETE FROM download_tasks WHERE id = :id")
     suspend fun delete(id: Long)
 
+    @Query("UPDATE download_tasks SET thumbnailUrl = :url WHERE id = :id AND thumbnailUrl IS NULL")
+    suspend fun setThumbnailIfMissing(id: Long, url: String)
+
+    @Query("DELETE FROM download_tasks WHERE id IN (:ids)")
+    suspend fun deleteMany(ids: List<Long>)
+
+    @Query("UPDATE download_tasks SET title = :title, updatedAt = :now WHERE id = :id")
+    suspend fun updateTitle(id: Long, title: String, now: Long)
+
     @Query("DELETE FROM download_tasks WHERE status IN ('Cancelled', 'Failed')")
     suspend fun clearFinished()
 }

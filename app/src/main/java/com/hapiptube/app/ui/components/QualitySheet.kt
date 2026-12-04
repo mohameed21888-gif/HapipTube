@@ -65,7 +65,8 @@ fun enqueueMessage(result: DownloadRepository.EnqueueResult): String = when (res
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QualitySheet(url: String, onDismiss: () -> Unit, onResult: (String) -> Unit) {
+fun QualitySheet(url: String, onDismiss: () -> Unit, onResult: (String) -> Unit, onPlayStarted: (() -> Unit)? = null) {
+    val appContext = LocalContext.current
     val repository = DownloadRepository.getInstance(LocalContext.current)
     val scope = rememberCoroutineScope()
 
@@ -96,10 +97,44 @@ fun QualitySheet(url: String, onDismiss: () -> Unit, onResult: (String) -> Unit)
             throw e
         } catch (e: IOException) {
             error = "مشكلة في الاتصال، حاول مرة أخرى"
+        } catch (e: com.hapiptube.app.data.extractor.MediaExtractorAdapter.ExtractionFailedException) {
+            error = e.message?.takeIf { it.isNotBlank() }?.let { "تعذّر قراءة الرابط: $it" } ?: "تعذّر قراءة الرابط"
         } catch (e: Exception) {
             error = "تعذّر قراءة الرابط"
         } finally {
             loading = false
+        }
+    }
+
+    var streaming by remember(url) { mutableStateOf(false) }
+
+    /** Plays without downloading: [wantVideo] uses a ready-made picture+sound file when the source has one, else sound only. */
+    fun playNow(wantVideo: Boolean) {
+        if (streaming) return
+        streaming = true
+        scope.launch {
+            try {
+                val target = repository.streamTarget(url)
+                val option = (if (wantVideo) target?.video else null) ?: target?.audio ?: target?.video
+                if (target == null || option == null) {
+                    error = "لا يتوفر بث مباشر لهذا الرابط. جرّب التنزيل."
+                } else {
+                    com.hapiptube.app.player.PlayerConnection.getInstance(appContext).playStream(target.title, target.thumbnailUrl, option)
+                    if (wantVideo && target.video == null) onResult("الفيديو غير متاح للبث المباشر، يُشغَّل كصوت")
+                    onPlayStarted?.invoke()
+                    onDismiss()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                error = "مشكلة في الاتصال، حاول مرة أخرى"
+            } catch (e: com.hapiptube.app.data.extractor.MediaExtractorAdapter.ExtractionFailedException) {
+                error = e.message?.takeIf { it.isNotBlank() }?.let { "تعذّر قراءة الرابط: $it" } ?: "تعذّر قراءة الرابط"
+            } catch (e: Exception) {
+                error = "تعذّر التشغيل المباشر"
+            } finally {
+                streaming = false
+            }
         }
     }
 
@@ -116,6 +151,8 @@ fun QualitySheet(url: String, onDismiss: () -> Unit, onResult: (String) -> Unit)
                 throw e
             } catch (e: IOException) {
                 error = "مشكلة في الاتصال، حاول مرة أخرى"
+            } catch (e: com.hapiptube.app.data.extractor.MediaExtractorAdapter.ExtractionFailedException) {
+                error = e.message?.takeIf { it.isNotBlank() }?.let { "تعذّر قراءة الرابط: $it" } ?: "تعذّر قراءة الرابط"
             } catch (e: Exception) {
                 error = "تعذّر قراءة الرابط"
             } finally {
@@ -179,6 +216,16 @@ fun QualitySheet(url: String, onDismiss: () -> Unit, onResult: (String) -> Unit)
                         enabled = !busy && (tab == "audio" || videoChoice != null || prepared is DownloadRepository.Prepared.Playlist),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(if (busy) "جارٍ الإضافة…" else "تنزيل") }
+                    if (onPlayStarted != null && prepared !is DownloadRepository.Prepared.Playlist) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            androidx.compose.material3.OutlinedButton(onClick = { playNow(true) }, enabled = !streaming, modifier = Modifier.weight(1f)) {
+                                Text(if (streaming) "جارٍ التجهيز…" else "تشغيل بدون تنزيل")
+                            }
+                            androidx.compose.material3.OutlinedButton(onClick = { playNow(false) }, enabled = !streaming, modifier = Modifier.weight(1f)) {
+                                Text("تشغيل كصوت")
+                            }
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))

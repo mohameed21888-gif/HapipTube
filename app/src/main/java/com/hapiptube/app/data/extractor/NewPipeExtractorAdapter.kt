@@ -44,7 +44,8 @@ class NewPipeExtractorAdapter : MediaExtractorAdapter {
                 // YouTube (visionOS client) gives mostly adaptive formats: picture-only streams in videoOnlyStreams plus
                 // separate audio. Reading videoStreams alone (muxed) was the root cause of "no quality available".
                 videoStreams = (info.videoStreams.orEmpty() + info.videoOnlyStreams.orEmpty()).mapNotNull(::toVideoOption),
-                audioStreams = info.audioStreams.orEmpty().mapNotNull(::toAudioOption)
+                audioStreams = info.audioStreams.orEmpty().mapNotNull(::toAudioOption),
+                thumbnailUrl = info.thumbnails.orEmpty().maxByOrNull { it.height }?.url
             )
         }
 

@@ -1,6 +1,7 @@
 package com.hapiptube.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.hapiptube.app.data.sources.SharedLinkInbox
 import com.hapiptube.app.player.PlayerConnection
 import com.hapiptube.app.ui.components.AppNav
@@ -41,7 +41,6 @@ import com.hapiptube.app.ui.components.MiniPlayer
 import com.hapiptube.app.ui.components.NavTab
 import com.hapiptube.app.ui.design.NavStyle
 import com.hapiptube.app.ui.design.UiSettings
-import com.hapiptube.app.ui.screens.BrowserTab
 import com.hapiptube.app.ui.screens.DownloadsScreen
 import com.hapiptube.app.ui.screens.HomeTab
 import com.hapiptube.app.ui.screens.LibraryScreen
@@ -50,7 +49,7 @@ import com.hapiptube.app.ui.screens.SettingsScreen
 import com.hapiptube.app.ui.screens.UpdateDialog
 
 private const val TAB_HOME = 0
-private const val TAB_DOWNLOADS = 2
+private const val TAB_DOWNLOADS = 1
 
 /**
  * App frame: five tabs (الرئيسية، المتصفح، التنزيلات، المكتبة، الإعدادات), a mini player above the navigation, and the
@@ -75,7 +74,6 @@ fun AppShell() {
 
     val tabs = listOf(
         NavTab("الرئيسية", Icons.Filled.Home),
-        NavTab("المتصفح", Icons.Filled.Language),
         NavTab("التنزيلات", Icons.Filled.Download),
         NavTab("المكتبة", Icons.Filled.VideoLibrary),
         NavTab("الإعدادات", Icons.Filled.Settings)
@@ -88,10 +86,9 @@ fun AppShell() {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
-                    0 -> HomeTab(onOpenDownloads = { tab = TAB_DOWNLOADS })
-                    1 -> BrowserTab()
-                    2 -> DownloadsScreen()
-                    3 -> LibraryScreen(onPlayStarted = { playerOpen = true })
+                    0 -> HomeTab(onOpenDownloads = { tab = TAB_DOWNLOADS }, onPlayStarted = { playerOpen = true })
+                    1 -> DownloadsScreen(onPlayStarted = { playerOpen = true })
+                    2 -> LibraryScreen(onPlayStarted = { playerOpen = true })
                     else -> SettingsScreen()
                 }
             }

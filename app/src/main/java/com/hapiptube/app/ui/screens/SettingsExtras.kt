@@ -38,6 +38,20 @@ internal fun LazyListScope.storageSection() {
     group("مجلد التنزيل")
     item { FolderPicker(isAudio = false, title = "مجلد الفيديو", defaultName = "Movies/HapipTube") }
     item { FolderPicker(isAudio = true, title = "مجلد الصوت", defaultName = "Music/HapipTube") }
+    item { WifiOnlySwitch() }
+}
+
+@Composable
+private fun WifiOnlySwitch() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(DownloadSettings.wifiOnly(context)) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("التنزيل عبر الواي فاي فقط")
+            Text("التنزيلات الجديدة أو المستأنفة تنتظر شبكة واي فاي ولا تستهلك باقة الجوال. لا يؤثر على ما يعمل الآن.", color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        androidx.compose.material3.Switch(checked = on, onCheckedChange = { on = it; DownloadSettings.setWifiOnly(context, it) })
+    }
 }
 
 private fun describeTree(uri: Uri): String {
@@ -231,5 +245,68 @@ private fun DeveloperCard() {
             cm.setPrimaryClip(ClipData.newPlainText("cash", DEV_PHONE)); copied = true
         }) { Text(if (copied) "تم نسخ الرقم" else "نسخ رقم محفظة كاش: $DEV_PHONE") }
         Text("الدعم المالي اختياري تمامًا، ولا شيء في التطبيق مرتبط به.", color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+
+// ---------------------------------------------------------------- app lock
+
+internal fun LazyListScope.lockSection() {
+    group("قفل التطبيق")
+    item { AppLockSwitch() }
+}
+
+@Composable
+private fun AppLockSwitch() {
+    val context = LocalContext.current
+    val secure = remember { com.hapiptube.app.data.AppLock.isDeviceSecure(context) }
+    var on by remember { mutableStateOf(com.hapiptube.app.data.AppLock.enabled(context)) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("طلب قفل الهاتف عند فتح التطبيق")
+            Text(
+                if (secure) "يستخدم بصمة أو رمز أو نمط قفل الهاتف نفسه، ويُطلب بعد ترك التطبيق أكثر من 30 ثانية."
+                else "اضبط قفل شاشة للهاتف أولًا (رمز أو نمط أو بصمة) ثم عُد لتفعيل هذا الخيار.",
+                color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall
+            )
+        }
+        androidx.compose.material3.Switch(
+            checked = on, enabled = secure,
+            onCheckedChange = { on = it; com.hapiptube.app.data.AppLock.setEnabled(context, it) }
+        )
+    }
+}
+
+
+// ---------------------------------------------------------------- about + open-source licenses (F-008 / T-006)
+
+internal fun LazyListScope.licensesSection() {
+    group("النسخة والتراخيص")
+    item { AboutCard() }
+}
+
+private val LICENSES = listOf(
+    "NewPipeExtractor" to "استخراج الروابط · GPLv3",
+    "TAndroidLame / LAME" to "ترميز MP3 · الغلاف GPLv3 وLAME بـ LGPL",
+    "OkHttp / Okio" to "الشبكة · Apache-2.0",
+    "AndroidX (Compose / Room / WorkManager / Media3)" to "الواجهة والتخزين والمشغّل · Apache-2.0",
+    "Mozilla Rhino" to "تنفيذ JS داخل المستخرج · MPL-2.0",
+    "jsoup" to "تحليل HTML · MIT",
+    "IBM Plex Sans Arabic / Readex Pro / Noto Sans Arabic" to "الخطوط · SIL OFL 1.1"
+)
+
+@Composable
+private fun AboutCard() {
+    var open by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("HapipTube ${com.hapiptube.app.BuildConfig.VERSION_NAME}")
+        Text("التطبيق مرخّص GPLv3 (نص الرخصة في ملف LICENSE بالمستودع).", color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { open = !open }) { Text(if (open) "إخفاء التراخيص" else "التراخيص مفتوحة المصدر") }
+        if (open) {
+            LICENSES.forEach { (name, desc) ->
+                Text(name)
+                Text(desc, color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }

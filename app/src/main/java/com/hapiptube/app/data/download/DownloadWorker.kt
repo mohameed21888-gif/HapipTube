@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -50,6 +51,17 @@ class DownloadWorker(
         const val MAX_PARALLEL_DOWNLOADS = 2
         private val slots = Semaphore(MAX_PARALLEL_DOWNLOADS)
 
+        /** F-016: how long a queued worker waits for a free slot before giving the system its thread back and retrying. */
+        private const val SLOT_WAIT_MS = 5 * 60 * 1000L
+
+        /** F-026: one HTTP client (connection pool) for every download, instead of one per worker. */
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
+
         /** One run per task at a time: a resumed task must not start writing while its previous run is still winding down. */
         private val taskLocks = ConcurrentHashMap<Long, Mutex>()
 
@@ -71,10 +83,7 @@ class DownloadWorker(
         val label: String get() = plan?.label ?: ""
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val client get() = sharedClient
     private val downloader = ChunkedHttpDownloader(client)
     private val extractor: MediaExtractorAdapter = CompositeExtractorAdapter.create(applicationContext)
 
@@ -102,13 +111,19 @@ class DownloadWorker(
         val taskId = inputData.getLong(KEY_TASK_ID, -1L)
         if (taskId < 0) return@withContext Result.failure()
         val lock = taskLocks.getOrPut(taskId) { Mutex() }
-        lock.withLock {
-            slots.acquire()
-            try {
-                runTask(taskId)
-            } finally {
-                slots.release()
+        try {
+            lock.withLock {
+                val gotSlot = withTimeoutOrNull(SLOT_WAIT_MS) { slots.acquire(); true } ?: false
+                if (!gotSlot) return@withLock Result.retry() // still queued: try again later (not a failure)
+                try {
+                    runTask(taskId)
+                } finally {
+                    slots.release()
+                }
             }
+        } finally {
+            // F-026: do not keep one Mutex per task forever.
+            if (!lock.isLocked) taskLocks.remove(taskId, lock)
         }
     }
 
@@ -171,7 +186,7 @@ class DownloadWorker(
             val first: Selection = selection!!
             val firstLabel = first.label.ifBlank { null }
             val firstKey = first.key
-            save { copy(title = resolvedTitle, quality = firstLabel, streamKey = firstKey) }
+            save { copy(title = resolvedTitle, quality = firstLabel, streamKey = firstKey, thumbnailUrl = current.thumbnailUrl ?: resolved.thumbnailUrl) }
 
             // The files to fetch: (stream, part file). Order = audio first (small), then picture.
             fun targets(sel: Selection): List<Pair<StreamOption, File>> = buildList {
@@ -190,6 +205,7 @@ class DownloadWorker(
             val rangeOk = BooleanArray(totals.size)
             var lastPercent = -1
             var lastNotifyAt = 0L
+            var lastSaveAt = 0L
             val notifyTitle = resolvedTitle ?: "HapipTube"
 
             suspend fun probeAll() {
@@ -235,9 +251,12 @@ class DownloadWorker(
                     ) { onDisk ->
                         val sum = before + onDisk
                         val percent = if (knownTotal != null) ((sum * 100) / knownTotal).toInt() else -1
-                        if (percent != lastPercent) {
+                        // Saved at least every ~700 ms (not only per percent) so the screen can show a live speed.
+                        val nowSave = SystemClock.elapsedRealtime()
+                        if (percent != lastPercent || nowSave - lastSaveAt >= 700L) {
                             lastPercent = percent
-                            val now = SystemClock.elapsedRealtime()
+                            lastSaveAt = nowSave
+                            val now = nowSave
                             if (percent >= 0 && (now - lastNotifyAt >= 1000L || percent == 100)) {
                                 lastNotifyAt = now
                                 showForeground(notifyTitle, percent)

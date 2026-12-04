@@ -63,7 +63,7 @@ class DownloadRepository private constructor(context: Context) {
 
     /** Network errors propagate (IOException) so the caller can say "check your connection". */
     suspend fun prepare(rawUrl: String): Prepared {
-        val url = rawUrl.trim()
+        val url = normalizeUrl(rawUrl)
         SourceRegistry.forUrl(url)?.let { if (!it.supported) return Prepared.KnownUnsupported(it.displayName) }
         return when (extractor.classify(url)) {
             MediaExtractorAdapter.LinkKind.UNSUPPORTED -> Prepared.Unsupported
@@ -84,7 +84,7 @@ class DownloadRepository private constructor(context: Context) {
      * Network errors while reading a playlist propagate (IOException) so the UI can say "check connection".
      */
     suspend fun enqueueFromUrl(rawUrl: String, mediaType: String, quality: String? = null): EnqueueResult {
-        val url = rawUrl.trim()
+        val url = normalizeUrl(rawUrl)
         SourceRegistry.forUrl(url)?.let { if (!it.supported) return EnqueueResult.KnownUnsupported(it.displayName) }
         return when (extractor.classify(url)) {
             MediaExtractorAdapter.LinkKind.UNSUPPORTED -> EnqueueResult.Unsupported
@@ -169,6 +169,45 @@ class DownloadRepository private constructor(context: Context) {
 
     suspend fun clearFinished() = dao.clearFinished()
 
+    /** A YouTube Shorts link is the same video as the normal watch link; use the form every extractor understands. */
+    private fun normalizeUrl(raw: String): String =
+        raw.trim().replace(SHORTS, "$1www.youtube.com/watch?v=$2")
+
+    /** What "play without downloading" will use: a ready-made (picture + sound) file if the source offers one, and the best sound. */
+    data class StreamTarget(
+        val title: String,
+        val thumbnailUrl: String?,
+        val video: MediaExtractorAdapter.StreamOption?,
+        val audio: MediaExtractorAdapter.StreamOption?
+    )
+
+    /** Reads the link and picks streams the platform's MediaPlayer can open directly (progressive MP4 / M4A). Null if none. */
+    suspend fun streamTarget(rawUrl: String): StreamTarget? {
+        val r = extractor.resolve(normalizeUrl(rawUrl))
+        val video = r.videoStreams
+            .filter { !it.videoOnly && it.mimeType.contains("mp4", ignoreCase = true) }
+            .maxByOrNull { if (it.height in 1..720) it.height else 0 }
+        val audio = QualityPlanner.bestAudio(r.audioStreams, preferM4a = true)
+        if (video == null && audio == null) return null
+        return StreamTarget(r.title, r.thumbnailUrl, video, audio)
+    }
+
+    /** T-008: after the app process was killed, make sure every unfinished task still has its WorkManager job (KEEP = no duplicates). */
+    suspend fun recoverInterrupted() {
+        dao.getActive()
+            .filter { it.status in setOf("Queued", "Resolving", "Downloading", "Retrying") }
+            .forEach { enqueueWork(it.id, ExistingWorkPolicy.KEEP) }
+    }
+
+    /** F-011: changes only the name shown in the app (the file on disk keeps its name). */
+    suspend fun rename(taskId: Long, title: String) {
+        val clean = title.trim().take(120)
+        if (clean.isNotEmpty()) dao.updateTitle(taskId, clean, System.currentTimeMillis())
+    }
+
+    /** F-011: forgets a library item (the caller deletes the file first if the user asked for that). */
+    suspend fun removeFromLibrary(taskId: Long) = dao.delete(taskId)
+
     private suspend fun createAndEnqueue(url: String, title: String?, mediaType: String, batchId: String?, quality: String? = null): Long {
         val now = System.currentTimeMillis()
         val id = dao.insert(
@@ -186,7 +225,11 @@ class DownloadRepository private constructor(context: Context) {
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(workDataOf(DownloadWorker.KEY_TASK_ID to taskId))
             // Without a network the job just waits (task stays "Queued") and starts itself when it returns.
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(if (DownloadSettings.wifiOnly(appContext)) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                    .build()
+            )
             // Expedited so Android 12+ lets the foreground service start while the app is in the background.
             // If the system's expedited quota is used up, it still runs, as ordinary work.
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
@@ -198,6 +241,8 @@ class DownloadRepository private constructor(context: Context) {
     private fun workName(taskId: Long) = "download-$taskId"
 
     companion object {
+        private val SHORTS = Regex("^(https?://)(?:www\\.|m\\.)?youtube\\.com/shorts/([\\w-]{6,})", RegexOption.IGNORE_CASE)
+
         @Volatile private var INSTANCE: DownloadRepository? = null
 
         fun getInstance(context: Context): DownloadRepository =

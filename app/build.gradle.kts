@@ -17,7 +17,7 @@ android {
         // CI (release.yml) passes HAPIPTUBE_VERSION_CODE = github.run_number, which only ever
         // increases — safe fallback of 1 here is only used for a local, non-CI debug build.
         versionCode = (System.getenv("HAPIPTUBE_VERSION_CODE")?.toIntOrNull()) ?: 1
-        versionName = "0.7.0+$versionCode"
+        versionName = "0.8.0+$versionCode"
         // owner/name of the GitHub repo the in-app updater reads releases from. CI sets it from github.repository;
         // empty (local build) turns the update check off instead of guessing a repo.
         buildConfigField("String", "UPDATE_REPO", "\"${System.getenv("HAPIPTUBE_UPDATE_REPO") ?: ""}\"")
@@ -39,22 +39,12 @@ android {
         }
     }
 
-    splits {
-        abi {
-            // Release only: a debug build must also run on x86 emulators / 32-bit phones. (Those would still lack
-            // the arm64 native MP3 encoder, but everything else works; the CI .so check reads the release APK.)
-            isEnable = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
-            reset()
-            // arm64-v8a only, per SKILL.md §9 — virtually every phone from the last several years
-            // is arm64; not bundling armeabi-v7a/x86/x86_64 native libs is the other real size win
-            // alongside minification, with no professionalism trade-off for this audience.
-            include("arm64-v8a")
-            isUniversalApk = false
-        }
-    }
-
     buildTypes {
         release {
+            // D-016 item 11: ONE APK that carries both 64-bit and 32-bit ARM native libs (the only native lib is the small
+            // MP3 encoder, so this costs little). x86 stays debug-only. The file keeps the name HapipTube-<N>-arm64-v8a.apk
+            // so the in-app updater's name contract does not change.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             // Per D-011's lightness principle: this is the single biggest real APK-size lever
             // (HapipTube_SKILL.md §9), now turned on for the build CI actually ships.
             isMinifyEnabled = true

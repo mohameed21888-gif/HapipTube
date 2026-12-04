@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -32,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hapiptube.app.data.download.DownloadRepository
+import com.hapiptube.app.data.library.LibraryFiles
 import com.hapiptube.app.data.library.Playlist
 import com.hapiptube.app.data.library.PlaylistStore
 import com.hapiptube.app.data.library.Playlists
@@ -50,6 +55,9 @@ import com.hapiptube.app.player.PlayerConnection
 import com.hapiptube.app.player.PlayerPrefs
 import com.hapiptube.app.ui.components.EditSheet
 import com.hapiptube.app.ui.theme.Hapip
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class Sort(val label: String) { NEWEST("الأحدث"), OLDEST("الأقدم"), TITLE("الاسم") }
 private enum class Filter(val label: String) { ALL("الكل"), VIDEO("فيديو"), AUDIO("صوت"), FAVORITES("المفضلة"), PLAYLISTS("القوائم") }
@@ -84,6 +92,10 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
     var addingToPlaylist by remember { mutableStateOf<DownloadTaskEntity?>(null) }
     var newListDialog by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var missing by remember { mutableStateOf(setOf<Long>()) }
+    var renaming by remember { mutableStateOf<DownloadTaskEntity?>(null) }
+    var deleting by remember { mutableStateOf<DownloadTaskEntity?>(null) }
+    val scope = rememberCoroutineScope()
 
     fun updatePlaylists(next: List<Playlist>) { playlists = next; store.save(next) }
 
@@ -92,6 +104,13 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
 
     val done = tasks.filter { it.status == "Completed" && it.destinationUri != null }
     val byId = done.associateBy { it.id }
+
+    // F-011: find items whose file was deleted outside the app, so playing them does not just fail.
+    LaunchedEffect(done.map { it.id to it.destinationUri }) {
+        missing = withContext(Dispatchers.IO) {
+            done.filter { t -> !LibraryFiles.exists(context, t.destinationUri!!) }.map { it.id }.toSet()
+        }
+    }
 
     // Forget playlist entries whose download was deleted.
     LaunchedEffect(done.map { it.id }) {
@@ -134,13 +153,13 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
                 placeholder = { Text("ابحث في مكتبتك") }
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Filter.entries.forEach { f ->
                 FilterChip(selected = filter == f, onClick = { filter = f; openPlaylistId = null }, label = { Text(f.label) })
             }
         }
         if (filter != Filter.PLAYLISTS) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Sort.entries.forEach { s -> FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label) }) }
             }
         }
@@ -169,7 +188,7 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
                     Text(openPlaylist.name, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = library.isNotEmpty(), onClick = { connection.play(library, 0); onPlayStarted() }) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     Text("تشغيل الكل")
@@ -181,14 +200,18 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
             }
             message?.let { Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { message = null }) }
             if (library.isEmpty()) Text(if (filter == Filter.PLAYLISTS) "هذه القائمة فارغة." else "لا توجد نتائج.")
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 130.dp)) {
                 itemsIndexed(library, key = { _, task -> task.id }) { index, task ->
                     var menu by remember { mutableStateOf(false) }
-                    Card(modifier = Modifier.fillMaxWidth().clickable { connection.play(library, index); onPlayStarted() }) {
-                        Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Card(modifier = Modifier.fillMaxWidth().clickable {
+                        if (task.id in missing) message = "الملف غير موجود على الهاتف. احذفه من المكتبة من القائمة ⋮."
+                        else { connection.play(library.filter { it.id !in missing }, library.filter { it.id !in missing }.indexOf(task).coerceAtLeast(0)); onPlayStarted() }
+                    }) {
+                        Row(Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            com.hapiptube.app.ui.components.TaskThumbnail(task.thumbnailUrl, task.mediaType.startsWith("audio"), Modifier.width(80.dp).padding(end = 10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(task.title ?: task.sourceUrl, maxLines = 2)
-                                Text(typeLabel(task))
+                                Text(typeLabel(task) + if (task.id in missing) " · الملف غير موجود" else "")
                             }
                             IconButton(onClick = { favorites = PlayerPrefs.toggleFavorite(context, task.id) }) {
                                 Icon(if (task.id in favorites) Icons.Filled.Star else Icons.Filled.StarBorder, contentDescription = "مفضلة")
@@ -198,6 +221,15 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                     DropdownMenuItem(text = { Text("تعديل (قص / ضغط / صوت)") }, onClick = { menu = false; editing = task })
                                     DropdownMenuItem(text = { Text("إضافة إلى قائمة") }, onClick = { menu = false; addingToPlaylist = task })
+                                    if (task.id !in missing) {
+                                        DropdownMenuItem(text = { Text("مشاركة الملف") }, onClick = {
+                                            menu = false
+                                            try { context.startActivity(LibraryFiles.shareIntent(task.destinationUri!!, task.mediaType)) }
+                                            catch (e: Exception) { message = "تعذّرت المشاركة" }
+                                        })
+                                    }
+                                    DropdownMenuItem(text = { Text("إعادة تسمية") }, onClick = { menu = false; renaming = task })
+                                    DropdownMenuItem(text = { Text(if (task.id in missing) "إزالة من المكتبة" else "حذف الملف") }, onClick = { menu = false; deleting = task })
                                     if (openPlaylist != null) {
                                         DropdownMenuItem(text = { Text("تحريك لأعلى") }, onClick = { menu = false; updatePlaylists(Playlists.move(playlists, openPlaylist.id, task.id, -1)) })
                                         DropdownMenuItem(text = { Text("تحريك لأسفل") }, onClick = { menu = false; updatePlaylists(Playlists.move(playlists, openPlaylist.id, task.id, 1)) })
@@ -210,6 +242,32 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
                 }
             }
         }
+    }
+
+    renaming?.let { t ->
+        NameDialog(title = "إعادة تسمية", initial = t.title ?: "", placeholder = "الاسم", max = 120, onDismiss = { renaming = null }) { name ->
+            scope.launch { repository.rename(t.id, name) }
+            renaming = null
+        }
+    }
+
+    deleting?.let { t ->
+        val gone = t.id in missing
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(if (gone) "إزالة من المكتبة؟" else "حذف الملف؟") },
+            text = { Text(if (gone) "الملف غير موجود على الهاتف، سيُزال من المكتبة والقوائم فقط." else "سيُحذف الملف من الهاتف نهائيًا ويُزال من المكتبة والقوائم.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { gone || LibraryFiles.delete(context, t.destinationUri!!) }
+                        if (ok) { repository.removeFromLibrary(t.id); message = "تم" } else message = "تعذّر حذف الملف (قد يكون مملوكًا لتطبيق آخر)"
+                    }
+                }) { Text("نعم") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("إلغاء") } }
+        )
     }
 
     editing?.let { EditSheet(task = it, onDismiss = { editing = null }, onResult = { message = it }) }
@@ -254,12 +312,15 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
 }
 
 @Composable
-private fun NameDialog(title: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
-    var name by remember { mutableStateOf("") }
+private fun NameDialog(
+    title: String, onDismiss: () -> Unit, initial: String = "", placeholder: String = "اسم القائمة", max: Int = Playlists.MAX_NAME,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { OutlinedTextField(value = name, onValueChange = { name = it.take(Playlists.MAX_NAME) }, singleLine = true, placeholder = { Text("اسم القائمة") }) },
+        text = { OutlinedTextField(value = name, onValueChange = { name = it.take(max) }, singleLine = true, placeholder = { Text(placeholder) }) },
         confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onConfirm(name) }) { Text("حفظ") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
     )

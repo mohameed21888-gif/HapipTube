@@ -9,6 +9,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import android.app.Activity
+import kotlinx.coroutines.launch
+import android.os.SystemClock
+import com.hapiptube.app.data.AppLock
 import com.hapiptube.app.data.sources.LinkExtractor
 import com.hapiptube.app.data.sources.SharedLinkInbox
 import com.hapiptube.app.ui.AppShell
@@ -30,17 +44,59 @@ class MainActivity : ComponentActivity() {
     private val storagePermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    // Optional app lock (see AppLock). `locked` hides the whole UI; `authing` stops the unlock screen's own
+    // stop/start cycle from being mistaken for "the user came back after a while".
+    private val locked = mutableStateOf(false)
+    private var authing = false
+    private var lastStopAt = 0L
+
+    private val unlockLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            authing = false
+            if (result.resultCode == Activity.RESULT_OK) locked.value = false
+        }
+
+    private fun askToUnlock() {
+        if (authing) return
+        val intent = AppLock.confirmIntent(this)
+        if (intent == null) { locked.value = false; return }
+        authing = true
+        try { unlockLauncher.launch(intent) } catch (e: Exception) { authing = false; locked.value = false }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!AppLock.enabled(this)) { locked.value = false; return }
+        if (!authing && lastStopAt != 0L && SystemClock.elapsedRealtime() - lastStopAt > AppLock.RELOCK_AFTER_MS) locked.value = true
+        if (locked.value) askToUnlock()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        locked.value = AppLock.enabled(this)
         UiSettings.init(this)
         com.hapiptube.app.data.download.QuickNotification.sync(this)
         requestNotificationPermissionIfNeeded()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try { com.hapiptube.app.data.download.DownloadRepository.getInstance(applicationContext).recoverInterrupted() } catch (e: Exception) { }
+        }
         requestLegacyStoragePermissionIfNeeded()
         // Only on a fresh start: after rotation/process restore the same intent is redelivered and would re-fill the field.
         if (savedInstanceState == null) handleIncomingIntent(intent)
         setContent {
             HapipTubeTheme {
-                AppShell()
+                if (locked.value) {
+                    Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("التطبيق مقفل")
+                        Button(onClick = { askToUnlock() }, modifier = Modifier.padding(top = 16.dp)) { Text("فتح") }
+                    }
+                } else {
+                    AppShell()
+                }
             }
         }
     }
@@ -59,6 +115,7 @@ class MainActivity : ComponentActivity() {
     // Launcher-icon changes made in Settings are applied once the user leaves the app (see IconSwitcher).
     override fun onStop() {
         super.onStop()
+        lastStopAt = SystemClock.elapsedRealtime()
         com.hapiptube.app.ui.design.IconSwitcher.applyChosen(this)
     }
 

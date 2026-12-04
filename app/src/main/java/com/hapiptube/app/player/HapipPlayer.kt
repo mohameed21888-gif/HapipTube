@@ -294,7 +294,16 @@ class HapipPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
                     .setContentType(PlatformAudioAttributes.CONTENT_TYPE_UNKNOWN)
                     .build()
             )
-            player.setDataSource(context, uri)
+            if (uri.scheme == "http" || uri.scheme == "https") {
+                // A web stream: send the headers the source asked for (User-Agent, Referer...).
+                val headers = HashMap<String, String>()
+                items[index].mediaMetadata.extras?.let { b ->
+                    for (key in b.keySet()) if (key.startsWith("hdr_")) b.getString(key)?.let { headers[key.removePrefix("hdr_")] = it }
+                }
+                player.setDataSource(context, uri, headers)
+            } else {
+                player.setDataSource(context, uri)
+            }
             surface?.let { player.setSurface(it) }
             player.setOnPreparedListener { onPrepared(it) }
             player.setOnCompletionListener { onCompleted() }

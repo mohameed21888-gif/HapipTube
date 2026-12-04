@@ -40,7 +40,9 @@ interface MediaExtractorAdapter {
         val title: String,
         val durationSeconds: Long?,
         val videoStreams: List<StreamOption>,
-        val audioStreams: List<StreamOption>
+        val audioStreams: List<StreamOption>,
+        /** Picture link for the lists, when the source offers one. */
+        val thumbnailUrl: String? = null
     )
 
     data class StreamOption(

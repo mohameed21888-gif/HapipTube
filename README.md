@@ -4,11 +4,12 @@
 المرجع الكامل: HapipTube_SKILL.md / INSTRUCTIONS.md / TRACKING.md.
 
 ## اللي موجود فعليًا
-- هيكل Gradle كامل + Gradle wrapper (8.14.3) + Room (Entity/DAO/Database) + Compose shell (4 تبويبات، محتواها placeholder).
+- هيكل Gradle كامل + Gradle wrapper (9.6.0) + Room (Entity/DAO/Database) + Compose shell (4 تبويبات، كلها منفّذة).
 - استخراج الروابط: NewPipeExtractor خلف `MediaExtractorAdapter` (D-009).
 - تنزيل فعلي بـ `DownloadWorker` (WorkManager + Foreground Service من نوع dataSync) + ترميز MP3 بـ MediaCodec + LAME (D-010).
 - `.github/`: Dependabot + build-check + دمج تلقائي لـ patch/minor + نشر تلقائي (D-012) — الإعداد اليدوي في `CI-CD-SETUP.md`.
 
+## ملاحظة (قديمة): كانت هذه القائمة قبل المراحل 2–6؛ المشغّل والتحديث والموصّلات موجودة الآن، راجع 03_TRACKING.md
 ## لسه مش موجود (مراحل قادمة)
 Batch/Queue (4)، المشغّل/مركز المشاهدة (5)، المصادر + Share/Deep Link (6)، التحديث داخل التطبيق (7).
 الواجهة الحالية لا تقدر تبدأ تنزيل: الـ Worker موجود لكن مفيش شاشة بتنشئ المهام بعد.

@@ -33,7 +33,7 @@ object SubtitleParser {
 
     private val TIME = Regex("""(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[.,](\d{1,3})""")
     private val ARROW = Regex("""^\s*(\S+)\s+-->\s+(\S+)""")
-    private val TAGS = Regex("""<[^>]*>|\{\\[^}]*}""")
+    private val TAGS = Regex("""<[^>]*>|\{\\[^}]*\}""")
 
     private fun parseTime(s: String): Long? {
         val m = TIME.matchEntire(s) ?: return null

@@ -36,5 +36,7 @@ data class DownloadTaskEntity(
     /** Request headers for [directUrl] (Referer, User-Agent, Cookie) as a JSON object string. Added in DB v4. */
     val directHeaders: String? = null,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    /** Picture shown in the lists (the source's thumbnail link). Filled by the worker after the link is read. Added in DB v5. */
+    val thumbnailUrl: String? = null
 )

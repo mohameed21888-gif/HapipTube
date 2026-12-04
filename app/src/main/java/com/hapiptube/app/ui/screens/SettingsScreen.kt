@@ -48,8 +48,51 @@ import com.hapiptube.app.ui.theme.Hapip
  * Settings tab (first slice: appearance, home content, share behaviour, updates, sources). The remaining groups
  * (storage folders, download rules, developer card, settings backup...) arrive in the settings phase.
  */
+private class SettingsPageInfo(val key: String, val title: String, val subtitle: String)
+
+private val PAGES = listOf(
+    SettingsPageInfo("look", "المظهر", "التصميم والسمة واللون والأيقونة ومحتوى الرئيسية"),
+    SettingsPageInfo("downloads", "التنزيلات", "مجلدات الحفظ والتنزيل عبر الواي فاي فقط"),
+    SettingsPageInfo("links", "الروابط والمشاركة", "المشاركة من التطبيقات واقتراح الحافظة والإشعار السريع"),
+    SettingsPageInfo("privacy", "الخصوصية والأمان", "قفل التطبيق وما يُحفظ وما لا يُحفظ"),
+    SettingsPageInfo("updates", "التحديثات والمصادر", "تحديث التطبيق والموصّلات والمنصات المدعومة"),
+    SettingsPageInfo("backup", "النسخ الاحتياطي", "حفظ الإعدادات واستعادتها"),
+    SettingsPageInfo("health", "صحة التطبيق", "فحص الجهاز وتقرير الأخطاء"),
+    SettingsPageInfo("about", "عن التطبيق", "النسخة والتراخيص وبطاقة المطوّر")
+)
+
+/** Settings: a main page of section buttons; each button opens a page holding only that section's options. */
 @Composable
 fun SettingsScreen() {
+    var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.activity.compose.BackHandler(enabled = page != null) { page = null }
+    val current = PAGES.firstOrNull { it.key == page }
+    if (current == null) SettingsHome { page = it } else SettingsPage(current) { page = null }
+}
+
+@Composable
+private fun SettingsHome(onOpen: (String) -> Unit) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item { Text("الإعدادات", style = MaterialTheme.typography.titleLarge) }
+        PAGES.forEach { info ->
+            item {
+                androidx.compose.material3.Card(Modifier.fillMaxWidth().clickable { onOpen(info.key) }) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(info.title, style = MaterialTheme.typography.titleMedium)
+                        Text(info.subtitle, style = MaterialTheme.typography.bodySmall, color = Hapip.extras.palette.muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPage(info: SettingsPageInfo, onBack: () -> Unit) {
     val design by UiSettings.design.collectAsState()
     val mode by UiSettings.mode.collectAsState()
     val accent by UiSettings.accent.collectAsState()
@@ -59,64 +102,75 @@ fun SettingsScreen() {
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        item { Text("الإعدادات", style = MaterialTheme.typography.titleLarge) }
-
-        group("التصميم")
-        DesignId.entries.forEach { d -> choice(d.arabicName, design == d) { UiSettings.setDesign(d) } }
-
-        group("السمة")
-        ThemeMode.entries.forEach { m -> choice(m.arabicName, mode == m) { UiSettings.setMode(m) } }
-
-        group("اللون المميز")
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Accent.entries.forEach { a ->
-                    val selected = (accent ?: Accent.defaultFor(design)) == a
-                    Box(
-                        Modifier.size(36.dp).clip(CircleShape).background(a.color)
-                            .then(if (selected) Modifier.border(3.dp, Hapip.extras.palette.text, CircleShape) else Modifier)
-                            .clickable { UiSettings.setAccent(a) }
-                    )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.IconButton(onClick = onBack) {
+                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
                 }
-                Text("افتراضي التصميم", color = Hapip.extras.accent, modifier = Modifier.clickable { UiSettings.setAccent(null) }.padding(8.dp))
+                Text(info.title, style = MaterialTheme.typography.titleLarge)
             }
         }
+        when (info.key) {
+            "look" -> {
+                group("التصميم")
+                DesignId.entries.forEach { d -> choice(d.arabicName, design == d) { UiSettings.setDesign(d) } }
 
-        group("محتوى الرئيسية")
-        HomeMode.entries.sortedBy { it.code }.forEach { m -> choice(m.arabicName, home == m) { UiSettings.setHome(m) } }
+                group("السمة")
+                ThemeMode.entries.forEach { m -> choice(m.arabicName, mode == m) { UiSettings.setMode(m) } }
 
-        group("الروابط المشاركة من تطبيقات أخرى")
-        ShareMode.entries.forEach { m -> choice(m.arabicName, share == m) { UiSettings.setShare(m) } }
-        item {
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("اقتراح الرابط المنسوخ عند فتح التطبيق", Modifier.weight(1f))
-                Switch(checked = clip, onCheckedChange = { UiSettings.setClipboardDetect(it) })
+                group("اللون المميز")
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Accent.entries.forEach { a ->
+                            val selected = (accent ?: Accent.defaultFor(design)) == a
+                            Box(
+                                Modifier.size(36.dp).clip(CircleShape).background(a.color)
+                                    .then(if (selected) Modifier.border(3.dp, Hapip.extras.palette.text, CircleShape) else Modifier)
+                                    .clickable { UiSettings.setAccent(a) }
+                            )
+                        }
+                        Text("افتراضي التصميم", color = Hapip.extras.accent, modifier = Modifier.clickable { UiSettings.setAccent(null) }.padding(8.dp))
+                    }
+                }
+
+                group("محتوى الرئيسية")
+                HomeMode.entries.sortedBy { it.code }.forEach { m -> choice(m.arabicName, home == m) { UiSettings.setHome(m) } }
+
+                iconSection()
             }
+            "downloads" -> storageSection()
+            "links" -> {
+                group("الروابط المشاركة من تطبيقات أخرى")
+                ShareMode.entries.forEach { m -> choice(m.arabicName, share == m) { UiSettings.setShare(m) } }
+                item {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("اقتراح الرابط المنسوخ عند فتح التطبيق", Modifier.weight(1f))
+                        Switch(checked = clip, onCheckedChange = { UiSettings.setClipboardDetect(it) })
+                    }
+                }
+                quickNotificationSection()
+            }
+            "privacy" -> {
+                lockSection()
+                privacySection()
+            }
+            "updates" -> {
+                group("التحديثات")
+                item { UpdateCard() }
+                sourcesSection()
+                connectorsSection()
+            }
+            "backup" -> backupSection()
+            "health" -> healthSection()
+            "about" -> {
+                licensesSection()
+                aboutSection()
+            }
+            else -> Unit
         }
-
-        group("التحديثات")
-        item { UpdateCard() }
-
-        storageSection()
-
-        iconSection()
-
-        quickNotificationSection()
-
-        backupSection()
-
-        connectorsSection()
-
-        sourcesSection()
-
-        privacySection()
-
-        healthSection()
-
-        aboutSection()
     }
 }
 

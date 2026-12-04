@@ -72,6 +72,29 @@ class PlayerConnection private constructor(context: Context) {
         }
     }
 
+    /** Plays a web stream directly (no download). Request headers travel in the item's metadata extras ("hdr_<Name>"). */
+    fun playStream(title: String, thumbnailUrl: String?, option: com.hapiptube.app.data.extractor.MediaExtractorAdapter.StreamOption) {
+        val extras = android.os.Bundle().apply { option.requestHeaders().forEach { (k, v) -> putString("hdr_$k", v) } }
+        val item = MediaItem.Builder()
+            .setMediaId("stream:" + option.streamUrl.hashCode())
+            .setUri(option.streamUrl)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .apply { if (!thumbnailUrl.isNullOrBlank()) setArtworkUri(Uri.parse(thumbnailUrl)) }
+                    .setExtras(extras)
+                    .build()
+            )
+            .build()
+        val controller = _controller.value
+        if (controller != null) {
+            start(controller, listOf(item), 0)
+        } else {
+            pending = listOf(item) to 0
+            connect()
+        }
+    }
+
     private fun toMediaItem(task: DownloadTaskEntity): MediaItem? {
         val location = task.destinationUri ?: return null
         // Published files are content:// URIs (Android 10+); older devices keep a plain file path.

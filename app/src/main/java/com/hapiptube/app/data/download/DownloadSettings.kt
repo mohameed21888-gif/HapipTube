@@ -24,4 +24,14 @@ object DownloadSettings {
             .apply { if (uri == null) remove(if (isAudio) KEY_AUDIO_TREE else KEY_VIDEO_TREE) else putString(if (isAudio) KEY_AUDIO_TREE else KEY_VIDEO_TREE, uri.toString()) }
             .apply()
     }
+
+    private const val KEY_WIFI_ONLY = "wifi_only"
+
+    /** D-016: when true, downloads wait for an unmetered network (Wi-Fi) instead of using mobile data. Default off. */
+    fun wifiOnly(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WIFI_ONLY, false)
+
+    fun setWifiOnly(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WIFI_ONLY, value).apply()
+    }
 }

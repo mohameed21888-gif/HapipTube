@@ -45,6 +45,12 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # F-023: versionCode = minutes since the Unix epoch (~29.6 million now, 8 digits). It only ever grows, even if the
+      # repository is recreated and run_number restarts from 1, so installed copies keep receiving updates.
+      - name: Compute version code
+        id: ver
+        run: echo "code=$(( $(date +%s) / 60 ))" >> "$GITHUB_OUTPUT"
+
       - name: Check signing secrets are configured
         id: secrets
         if: steps.check.outputs.exists == 'false'
@@ -88,7 +94,7 @@ jobs:
           HAPIPTUBE_KEY_ALIAS: ${{ secrets.HAPIPTUBE_KEY_ALIAS }}
           HAPIPTUBE_KEY_PASSWORD: ${{ secrets.HAPIPTUBE_KEY_PASSWORD }}
           # Must only ever increase, or Android refuses to install the update over the old version.
-          HAPIPTUBE_VERSION_CODE: ${{ github.run_number }}
+          HAPIPTUBE_VERSION_CODE: ${{ steps.ver.outputs.code }}
           # The in-app updater reads releases from this repo (must be public: no token is ever baked into the APK).
           HAPIPTUBE_UPDATE_REPO: ${{ github.repository }}
         run: bash ./gradlew --no-daemon assembleRelease
@@ -105,7 +111,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.check.outputs.tag }}
-          RUN_NUMBER: ${{ github.run_number }}
+          RUN_NUMBER: ${{ steps.ver.outputs.code }}
         run: |
           src="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
           apk="HapipTube-${RUN_NUMBER}-arm64-v8a.apk"

@@ -64,7 +64,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * Which sections appear below it is the user's "home content" choice (7 modes, see HomeMode).
  */
 @Composable
-fun HomeTab(onOpenDownloads: () -> Unit) {
+fun HomeTab(onOpenDownloads: () -> Unit, onPlayStarted: () -> Unit = {}) {
     val repository = DownloadRepository.getInstance(LocalContext.current)
     val scope = rememberCoroutineScope()
     val mode by UiSettings.home.collectAsState()
@@ -199,24 +199,11 @@ fun HomeTab(onOpenDownloads: () -> Unit) {
             items(list, key = { "r-" + it.url }) { card -> VideoRow(card) { sheetUrl = card.url } }
         }
 
-        if (mode.platforms) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeader("المنصات المدعومة")
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(SourceRegistry.all, key = { it.id }) { source ->
-                            AssistChip(onClick = {}, label = { Text(source.displayName + if (source.supported) "" else " · قريبًا") }, enabled = source.supported)
-                        }
-                    }
-                }
-            }
-        }
-
         if (mode.recent) {
             item { SectionHeader("آخر التنزيلات", "عرض الكل", onOpenDownloads) }
             val recent = tasks.take(5)
             if (recent.isEmpty()) item { Text("لا توجد تنزيلات بعد.", color = Hapip.extras.palette.muted) }
-            else items(recent, key = { "t-" + it.id }) { RecentRow(it) }
+            else items(recent, key = { "t-" + it.id }) { RecentRow(it, repository, scope) }
         }
 
         if (mode.trending) {
@@ -231,7 +218,7 @@ fun HomeTab(onOpenDownloads: () -> Unit) {
     }
 
     sheetUrl?.let { url ->
-        QualitySheet(url = url, onDismiss = { sheetUrl = null }, onResult = { message = it; text = "" })
+        QualitySheet(url = url, onDismiss = { sheetUrl = null }, onResult = { message = it; text = "" }, onPlayStarted = onPlayStarted)
     }
 }
 
@@ -267,14 +254,47 @@ private fun VideoRow(card: VideoCard, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RecentRow(task: DownloadTaskEntity) {
+private fun RecentRow(task: DownloadTaskEntity, repository: DownloadRepository, scope: kotlinx.coroutines.CoroutineScope) {
+    val total = task.bytesTotal
+    val done = task.bytesDownloaded
+    val speed = com.hapiptube.app.ui.components.rememberSpeedBps(done, task.status == "Downloading")
     Card(colors = CardDefaults.cardColors(containerColor = Hapip.extras.palette.surface), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(task.title ?: task.sourceUrl, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                statusText(task) + (task.quality?.let { " · $it" } ?: ""),
-                style = MaterialTheme.typography.bodySmall, color = Hapip.extras.palette.muted
-            )
+        Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            com.hapiptube.app.ui.components.TaskThumbnail(task.thumbnailUrl, task.mediaType.startsWith("audio"), Modifier.width(88.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(task.title ?: task.sourceUrl, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    statusText(task) + (task.quality?.let { " · $it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall, color = Hapip.extras.palette.muted
+                )
+                if ((task.status == "Downloading" || task.status == "Paused" || task.status == "Retrying") && total != null && total > 0) {
+                    val fraction = (done.toFloat() / total).coerceIn(0f, 1f)
+                    androidx.compose.material3.LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    Text(
+                        "${(fraction * 100).toInt()}% · ${com.hapiptube.app.ui.components.formatBytes(done)} من ${com.hapiptube.app.ui.components.formatBytes(total)}" +
+                            if (speed > 0) " · ${com.hapiptube.app.ui.components.formatSpeed(speed)} · متبقي ${com.hapiptube.app.ui.components.formatEta((total - done).coerceAtLeast(0) / speed)}" else "",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else if (task.status == "Completed") {
+                    Text(com.hapiptube.app.ui.components.formatBytes(total ?: done), style = MaterialTheme.typography.bodySmall)
+                }
+                Row {
+                    when (task.status) {
+                        "Queued", "Resolving", "Downloading", "Retrying" -> {
+                            androidx.compose.material3.TextButton(onClick = { scope.launch { repository.pause(task.id) } }) { Text("إيقاف مؤقت") }
+                            androidx.compose.material3.TextButton(onClick = { scope.launch { repository.cancel(task.id) } }) { Text("إيقاف") }
+                        }
+                        "Paused" -> {
+                            androidx.compose.material3.TextButton(onClick = { scope.launch { repository.resume(task.id) } }) { Text("استئناف") }
+                            androidx.compose.material3.TextButton(onClick = { scope.launch { repository.cancel(task.id); repository.removeFromLibrary(task.id) } }) { Text("مسح") }
+                        }
+                        "Failed", "Cancelled" -> {
+                            androidx.compose.material3.TextButton(onClick = { scope.launch { repository.retry(task.id) } }) { Text("إعادة المحاولة") }
+                            androidx.compose.material3.TextButton(onClick = { scope.launch { repository.removeFromLibrary(task.id) } }) { Text("مسح") }
+                        }
+                    }
+                }
+            }
         }
     }
 }
