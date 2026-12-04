@@ -17,7 +17,7 @@ object LibraryFiles {
     fun exists(context: Context, uriString: String): Boolean = try {
         val uri = Uri.parse(uriString)
         if (uri.scheme == "file") {
-            File(uri.path ?: return false).exists()
+            uri.path?.let { File(it).exists() } ?: false
         } else {
             context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
         }
