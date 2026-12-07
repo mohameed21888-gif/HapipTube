@@ -128,7 +128,7 @@ dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
 
     // Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     // OkHttp — backs our own Downloader implementation for NewPipeExtractor (see data/extractor/NewPipeDownloaderImpl.kt)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
