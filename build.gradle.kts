@@ -2,11 +2,11 @@
 // per HapipTube_INSTRUCTIONS.md "مكتبات حساسة" section.
 plugins {
     id("com.android.application") version "9.5.3" apply false
-    id("org.jetbrains.kotlin.android") version "2.4.21" apply false
-    id("com.google.devtools.ksp") version "2.3.14" apply false
+    id("org.jetbrains.kotlin.android") version "2.5.0" apply false
+    id("com.google.devtools.ksp") version "2.3.15" apply false
     // Required since Kotlin 2.0: Compose compiler moved out of AGP into its own plugin, versioned
     // to match the Kotlin version exactly. Missing this = hard Gradle sync failure, not optional.
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0" apply false
 }
 
 tasks.register("clean", Delete::class) {
