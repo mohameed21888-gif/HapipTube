@@ -15,8 +15,9 @@ import java.security.spec.X509EncodedKeySpec
  */
 object ConnectorVerifier {
 
-    fun loadPublicKey(context: Context): PublicKey? = try {
-        val pem = context.assets.open("connector_pubkey.pem").bufferedReader().use { it.readText() }
+    /** [asset] is the PEM file under assets/: connectors use "connector_pubkey.pem", the engine pack its own "engine_pubkey.pem". */
+    fun loadPublicKey(context: Context, asset: String = "connector_pubkey.pem"): PublicKey? = try {
+        val pem = context.assets.open(asset).bufferedReader().use { it.readText() }
         if (pem.contains("PLACEHOLDER", ignoreCase = true)) {
             null
         } else {

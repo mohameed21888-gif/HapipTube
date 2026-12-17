@@ -1,5 +1,8 @@
 package com.hapiptube.app.ui.screens
 
+import com.hapiptube.app.ui.design.HapipButton
+import com.hapiptube.app.ui.design.HapipOutlinedButton
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,8 +59,13 @@ import com.hapiptube.app.player.PlayerPrefs
 import com.hapiptube.app.ui.components.EditSheet
 import com.hapiptube.app.ui.theme.Hapip
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** One cached answer of "is the file still there?" for a library item. */
+private class ExistsEntry(val uri: String, val present: Boolean, val checkedAt: Long)
+private const val EXISTS_CACHE_MS = 30_000L
 
 private enum class Sort(val label: String) { NEWEST("الأحدث"), OLDEST("الأقدم"), TITLE("الاسم") }
 private enum class Filter(val label: String) { ALL("الكل"), VIDEO("فيديو"), AUDIO("صوت"), FAVORITES("المفضلة"), PLAYLISTS("القوائم") }
@@ -65,6 +73,7 @@ private enum class Filter(val label: String) { ALL("الكل"), VIDEO("فيدي�
 private fun typeLabel(t: DownloadTaskEntity): String = when (t.mediaType) {
     "audio" -> "صوت · MP3" + (t.requestedQuality?.toIntOrNull()?.let { " $it" } ?: "")
     "audio_m4a" -> "صوت · M4A"
+    "audio_x" -> "صوت · " + (t.outputFormat ?: "").uppercase()
     else -> "فيديو" + (t.quality?.let { " · $it" } ?: "")
 }
 
@@ -106,9 +115,24 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
     val byId = done.associateBy { it.id }
 
     // F-011: find items whose file was deleted outside the app, so playing them does not just fail.
+    // The check opens each file (a ContentResolver call for MediaStore items), so it runs off the main thread and each
+    // answer is cached per item for a short time: adding one download re-checks only that item, not the whole library.
+    val existsCache = remember { java.util.concurrent.ConcurrentHashMap<Long, ExistsEntry>() }
     LaunchedEffect(done.map { it.id to it.destinationUri }) {
         missing = withContext(Dispatchers.IO) {
-            done.filter { t -> !LibraryFiles.exists(context, t.destinationUri!!) }.map { it.id }.toSet()
+            val now = System.currentTimeMillis()
+            existsCache.keys.retainAll(done.map { it.id }.toSet())
+            done.filter { t ->
+                ensureActive()
+                val uri = t.destinationUri!!
+                val cached = existsCache[t.id]
+                val present = if (cached != null && cached.uri == uri && now - cached.checkedAt < EXISTS_CACHE_MS) {
+                    cached.present
+                } else {
+                    LibraryFiles.exists(context, uri).also { existsCache[t.id] = ExistsEntry(uri, it, now) }
+                }
+                !present
+            }.map { it.id }.toSet()
         }
     }
 
@@ -144,7 +168,7 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (done.isEmpty()) {
-            Text("المكتبة فارغة. نزّل شيئًا من الرئيسية وسيظهر هنا.")
+            Text("المشغّل فارغ. نزّل شيئًا من الرئيسية وسيظهر هنا.")
             return@Column
         }
         if (filter != Filter.PLAYLISTS) {
@@ -166,7 +190,7 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
 
         if (filter == Filter.PLAYLISTS && openPlaylist == null) {
             // ---- the list of playlists ----
-            Button(onClick = { newListDialog = true }) { Text("قائمة جديدة") }
+            HapipButton(onClick = { newListDialog = true }) { Text("قائمة جديدة") }
             if (playlists.isEmpty()) Text("لا توجد قوائم بعد. أنشئ قائمة ثم أضف إليها من القائمة ⋮ بجانب أي عنصر.", color = Hapip.extras.palette.muted)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(playlists, key = { it.id }) { p ->
@@ -189,11 +213,11 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = library.isNotEmpty(), onClick = { connection.play(library, 0); onPlayStarted() }) {
+                HapipButton(enabled = library.isNotEmpty(), onClick = { connection.play(library, 0); onPlayStarted() }) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     Text("تشغيل الكل")
                 }
-                OutlinedButton(enabled = library.isNotEmpty(), onClick = { connection.play(library.shuffled(), 0); onPlayStarted() }) {
+                HapipOutlinedButton(enabled = library.isNotEmpty(), onClick = { connection.play(library.shuffled(), 0); onPlayStarted() }) {
                     Icon(Icons.Filled.Shuffle, contentDescription = null)
                     Text("عشوائي")
                 }
@@ -204,7 +228,7 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
                 itemsIndexed(library, key = { _, task -> task.id }) { index, task ->
                     var menu by remember { mutableStateOf(false) }
                     Card(modifier = Modifier.fillMaxWidth().clickable {
-                        if (task.id in missing) message = "الملف غير موجود على الهاتف. احذفه من المكتبة من القائمة ⋮."
+                        if (task.id in missing) message = "الملف غير موجود على الهاتف. احذفه من المشغّل من القائمة ⋮."
                         else { connection.play(library.filter { it.id !in missing }, library.filter { it.id !in missing }.indexOf(task).coerceAtLeast(0)); onPlayStarted() }
                     }) {
                         Row(Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -224,12 +248,12 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
                                     if (task.id !in missing) {
                                         DropdownMenuItem(text = { Text("مشاركة الملف") }, onClick = {
                                             menu = false
-                                            try { context.startActivity(LibraryFiles.shareIntent(task.destinationUri!!, task.mediaType)) }
+                                            try { context.startActivity(LibraryFiles.shareIntent(context, task.destinationUri!!, task.mediaType)) }
                                             catch (e: Exception) { message = "تعذّرت المشاركة" }
                                         })
                                     }
                                     DropdownMenuItem(text = { Text("إعادة تسمية") }, onClick = { menu = false; renaming = task })
-                                    DropdownMenuItem(text = { Text(if (task.id in missing) "إزالة من المكتبة" else "حذف الملف") }, onClick = { menu = false; deleting = task })
+                                    DropdownMenuItem(text = { Text(if (task.id in missing) "إزالة من المشغّل" else "حذف الملف") }, onClick = { menu = false; deleting = task })
                                     if (openPlaylist != null) {
                                         DropdownMenuItem(text = { Text("تحريك لأعلى") }, onClick = { menu = false; updatePlaylists(Playlists.move(playlists, openPlaylist.id, task.id, -1)) })
                                         DropdownMenuItem(text = { Text("تحريك لأسفل") }, onClick = { menu = false; updatePlaylists(Playlists.move(playlists, openPlaylist.id, task.id, 1)) })
@@ -255,8 +279,8 @@ fun LibraryScreen(onPlayStarted: () -> Unit) {
         val gone = t.id in missing
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text(if (gone) "إزالة من المكتبة؟" else "حذف الملف؟") },
-            text = { Text(if (gone) "الملف غير موجود على الهاتف، سيُزال من المكتبة والقوائم فقط." else "سيُحذف الملف من الهاتف نهائيًا ويُزال من المكتبة والقوائم.") },
+            title = { Text(if (gone) "إزالة من المشغّل؟" else "حذف الملف؟") },
+            text = { Text(if (gone) "الملف غير موجود على الهاتف، سيُزال من المشغّل والقوائم فقط." else "سيُحذف الملف من الهاتف نهائيًا ويُزال من المكتبة والقوائم.") },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = null

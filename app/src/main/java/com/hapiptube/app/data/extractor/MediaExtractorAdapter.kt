@@ -34,7 +34,13 @@ interface MediaExtractorAdapter {
 
     data class PlaylistItem(val url: String, val title: String)
 
-    data class ResolvedPlaylist(val title: String, val items: List<PlaylistItem>, val truncated: Boolean)
+    data class ResolvedPlaylist(
+        val title: String,
+        val items: List<PlaylistItem>,
+        val truncated: Boolean,
+        /** Channel/profile pages list the newest video first; the app numbers the OLDEST as 1, so it reverses these. */
+        val newestFirst: Boolean = false
+    )
 
     data class ResolvedMedia(
         val title: String,
@@ -65,7 +71,19 @@ interface MediaExtractorAdapter {
         /** Some sources (YouTube visionOS client) reject downloads that do not carry the client's own User-Agent. */
         val userAgent: String? = null,
         /** Extra request headers some sources need to serve the file (Referer, Cookie...). */
-        val headers: Map<String, String> = emptyMap()
+        val headers: Map<String, String> = emptyMap(),
+        /**
+         * Batch 2: when set, this option is downloaded BY THE UNIVERSAL ENGINE (yt-dlp) with this format selector
+         * (e.g. "bv*[height<=720]+ba/b[height<=720]"), not by the app's own chunked downloader. Used for every platform
+         * except YouTube/SoundCloud/Bandcamp. [streamUrl] may be blank (no direct progressive link, e.g. HLS).
+         */
+        val engineFormat: String? = null,
+        /** Audio streams of multi-language videos (Batch 3): the track kind as the source names it: ORIGINAL, DUBBED, DESCRIPTIVE, SECONDARY. Null = source has no track info. */
+        val audioTrack: String? = null,
+        /** Stable id of the audio track (same id across the formats of one language). */
+        val audioTrackId: String? = null,
+        /** Language / track name to show ("العربية"). */
+        val audioLanguage: String? = null
     ) {
         /** Everything the downloader must send with every request for this stream. */
         fun requestHeaders(): Map<String, String> = buildMap {
@@ -77,6 +95,9 @@ interface MediaExtractorAdapter {
     companion object {
         const val DEFAULT_MAX_PLAYLIST_ITEMS = 200
     }
+
+    /** The link is a playlist / channel / profile, not one video. Thrown by the universal engine's [resolve]; callers switch to the playlist path. */
+    class PlaylistLinkException(val url: String) : Exception("playlist link")
 
     class UnsupportedSourceException(message: String) : Exception(message)
     class ExtractionFailedException(message: String, cause: Throwable? = null) : Exception(message, cause)

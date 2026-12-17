@@ -15,6 +15,25 @@ object SharedLinkInbox {
     fun consume() { _link.value = null }
 }
 
+/** "Open the downloads tab" requests from a download notification (MainActivity -> AppShell). */
+object OpenDownloadsInbox {
+    private val _requested = MutableStateFlow(false)
+    val requested: StateFlow<Boolean> = _requested
+
+    fun request() { _requested.value = true }
+    fun consume() { _requested.value = false }
+}
+
+/** "Open the full player" requests: tap on the playback notification, or a media file opened from another app. */
+object OpenPlayerInbox {
+    const val ACTION = "com.hapiptube.app.OPEN_PLAYER"
+    private val _requested = MutableStateFlow(false)
+    val requested: StateFlow<Boolean> = _requested
+
+    fun request() { _requested.value = true }
+    fun consume() { _requested.value = false }
+}
+
 /**
  * A link found on the clipboard when HapipTube came to the front (D-016 item 9). Android 10+ forbids reading the
  * clipboard from the background, so this is only ever filled from MainActivity while the app has window focus.

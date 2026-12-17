@@ -36,6 +36,10 @@ object HealthCheck {
     fun run(context: Context, tasks: List<DownloadTaskEntity>): List<HealthItem> {
         val items = ArrayList<HealthItem>()
 
+        items += safe("قدرات الجهاز") {
+            HealthItem("قدرات الجهاز", Level.OK, com.hapiptube.app.data.download.DeviceProfile.summary())
+        }
+
         items += safe("المساحة الفارغة") {
             val free = StatFs(Environment.getDataDirectory().path).availableBytes
             when {

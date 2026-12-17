@@ -74,8 +74,8 @@ object StreamMerger {
             output.delete()
             throw IOException("تعذّر دمج الصورة مع الصوت: ${e.message}", e)
         } finally {
-            try { if (started) muxer?.stop() } catch (_: Exception) { output.delete() }
-            try { muxer?.release() } catch (_: Exception) {}
+            try { if (started) muxer?.stop() } catch (ignored: Exception) { output.delete() }
+            try { muxer?.release() } catch (ignored: Exception) {}
             vEx.release()
             aEx.release()
         }

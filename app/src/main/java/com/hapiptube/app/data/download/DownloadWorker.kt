@@ -11,6 +11,7 @@ import com.hapiptube.app.data.extractor.LameMp3EncoderAdapter
 import com.hapiptube.app.data.extractor.MediaExtractorAdapter
 import com.hapiptube.app.data.extractor.MediaExtractorAdapter.StreamOption
 import com.hapiptube.app.data.extractor.CompositeExtractorAdapter
+import com.hapiptube.app.data.engine.YtDlpEngine
 import com.hapiptube.app.data.extractor.DirectMedia
 import com.hapiptube.app.data.local.AppDatabase
 import com.hapiptube.app.data.local.DownloadTaskEntity
@@ -76,6 +77,20 @@ class DownloadWorker(
 
     private class MergeFailedException(message: String, cause: Throwable?) : Exception(message, cause)
     private class NoSpaceException : Exception()
+    /** The universal engine failed for a reason the user can act on; [code] is shown in the downloads list. */
+    private class EngineFailure(val code: String) : Exception(code)
+
+    private fun codeFor(kind: YtDlpEngine.Kind?): String = when (kind) {
+        YtDlpEngine.Kind.LOGIN_REQUIRED -> "LoginRequired"
+        YtDlpEngine.Kind.PRIVATE -> "Private"
+        YtDlpEngine.Kind.GEO_BLOCKED -> "GeoBlocked"
+        YtDlpEngine.Kind.UNAVAILABLE -> "Unavailable"
+        YtDlpEngine.Kind.RATE_LIMITED -> "RateLimited"
+        YtDlpEngine.Kind.ENGINE_BROKEN -> "EngineBroken"
+        YtDlpEngine.Kind.NOT_INSTALLED -> "EngineMissing"
+        YtDlpEngine.Kind.UNSUPPORTED_URL -> "UnsupportedLink"
+        else -> "ExtractionFailed"
+    }
 
     /** What the task will actually download. Exactly one of [plan] / [audio] is set. */
     private class Selection(val plan: QualityPlanner.Plan?, val audio: StreamOption?) {
@@ -87,9 +102,14 @@ class DownloadWorker(
     private val downloader = ChunkedHttpDownloader(client)
     private val extractor: MediaExtractorAdapter = CompositeExtractorAdapter.create(applicationContext)
 
+    /** Smoothed speed / time-left for the notification, and the "video 3 of 20" label of a playlist item. */
+    private val meter = SpeedMeter()
+    @Volatile private var position: String? = null
+
     override suspend fun getForegroundInfo(): ForegroundInfo =
         DownloadNotifications.foregroundInfo(
-            applicationContext, inputData.getLong(KEY_TASK_ID, -1L), "HapipTube", 0
+            applicationContext, inputData.getLong(KEY_TASK_ID, -1L),
+            DownloadNotifications.Info(title = "HapipTube", percent = 0, phase = "جارٍ التجهيز…")
         )
 
     /**
@@ -97,9 +117,21 @@ class DownloadWorker(
      * background on API 31+, Android refuses to start the foreground service (IllegalStateException). The download must
      * then carry on as ordinary background work instead of being marked Failed.
      */
-    private suspend fun showForeground(title: String, percent: Int) {
+    private suspend fun showForeground(title: String, percent: Int, doneBytes: Long = -1L, totalBytes: Long? = null, phase: String? = null) {
         try {
-            setForeground(DownloadNotifications.foregroundInfo(applicationContext, inputData.getLong(KEY_TASK_ID, -1L), title, percent))
+            var speed: Long? = null
+            var eta: Long? = null
+            if (doneBytes >= 0) {
+                meter.add(SystemClock.elapsedRealtime(), doneBytes)
+                speed = meter.bytesPerSecond()
+                eta = meter.etaSeconds(doneBytes, totalBytes)
+            }
+            setForeground(
+                DownloadNotifications.foregroundInfo(
+                    applicationContext, inputData.getLong(KEY_TASK_ID, -1L),
+                    DownloadNotifications.Info(title, percent, doneBytes, totalBytes, speed, eta, position, phase)
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -119,6 +151,7 @@ class DownloadWorker(
                     runTask(taskId)
                 } finally {
                     slots.release()
+                    startNextInPlaylist(taskId)
                 }
             }
         } finally {
@@ -127,11 +160,26 @@ class DownloadWorker(
         }
     }
 
+    /** Playlist items download one at a time: when this item reached a final state, start the next waiting one. */
+    private suspend fun startNextInPlaylist(taskId: Long) {
+        try {
+            val t = AppDatabase.getInstance(applicationContext).downloadTaskDao().getById(taskId) ?: return
+            val batch = t.batchId ?: return
+            if (t.status in setOf("Completed", "Failed", "Cancelled")) DownloadRepository.getInstance(applicationContext).advanceBatch(batch)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (ignored: Exception) {
+            // Never let bookkeeping turn a finished download into a failure; recoverInterrupted() restarts the chain on next launch.
+        }
+    }
+
     private suspend fun runTask(taskId: Long): Result {
         val dao = AppDatabase.getInstance(applicationContext).downloadTaskDao()
         // Loaded only now (after the lock): a pause/cancel/resume may have happened while this run was waiting.
         var current: DownloadTaskEntity = dao.getById(taskId) ?: return Result.failure()
         if (current.status in setOf("Paused", "Cancelled", "Completed")) return Result.success()
+        position = current.playlistIndex?.let { i -> current.playlistTotal?.let { n -> "الفيديو $i من $n" } }
+        DownloadNotifications.clearState(applicationContext, taskId) // a "paused" / "failed" notice from an earlier run is stale now
 
         suspend fun save(change: DownloadTaskEntity.() -> DownloadTaskEntity) {
             // Pause/Cancel are written from outside this worker. Never overwrite them with a late write from our stale copy.
@@ -146,16 +194,18 @@ class DownloadWorker(
             try {
                 save { copy(status = "Failed", errorCode = code) }
             } catch (e: CancellationException) {
-                // paused/cancelled in the same instant: that state wins
+                // Paused/cancelled in the same instant: that state wins - keep a paused task's parts and post no "failed" notice.
+                return Result.success()
             }
             withContext(NonCancellable) { deleteTaskFiles(applicationContext, taskId) }
+            DownloadNotifications.failed(applicationContext, taskId, current.title ?: "HapipTube")
             return Result.failure()
         }
 
         val workDir = workDir(applicationContext)
         var finished = false
         try {
-            showForeground(current.title ?: "HapipTube", 0)
+            showForeground(current.title ?: "HapipTube", 0, phase = "جارٍ التجهيز…")
             save { copy(status = "Resolving", errorCode = null) }
 
             var resolved = resolveSource(current)
@@ -163,15 +213,19 @@ class DownloadWorker(
 
             fun choose(r: MediaExtractorAdapter.ResolvedMedia): Selection? =
                 if (isAudioTask) {
-                    QualityPlanner.bestAudio(r.audioStreams, preferM4a = current.mediaType == "audio_m4a")?.let { Selection(null, it) }
+                    QualityPlanner.bestAudio(r.audioStreams, preferM4a = current.mediaType != "audio", trackId = current.audioTrackId)?.let { Selection(null, it) }
                         // Sources that only offer a finished video file (TikTok, X...): MP3 can still be taken from its sound track.
-                        ?: if (current.mediaType == "audio") {
+                        ?: if (current.mediaType == "audio" || r.videoStreams.firstOrNull()?.engineFormat != null) {
                             r.videoStreams.filter { !it.videoOnly }.minByOrNull { if (it.height > 0) it.height else Int.MAX_VALUE }?.let { Selection(null, it) }
                         } else null
                 } else {
-                    val plans = QualityPlanner.plan(r.videoStreams, r.audioStreams, Build.VERSION.SDK_INT, DeviceCapabilities::canPlay)
+                    val plans = QualityPlanner.plan(r.videoStreams, r.audioStreams, Build.VERSION.SDK_INT, DeviceCapabilities::canPlay, current.audioTrackId)
                     (QualityPlanner.byKey(plans, current.streamKey)
                         ?: QualityPlanner.byLabel(plans, current.requestedQuality)
+                        // A playlist asked for "360p" but this video has no 360p: take the closest one BELOW, never jump above the choice.
+                        ?: current.requestedQuality?.removeSuffix("p")?.toIntOrNull()?.let { want ->
+                            plans.filter { it.height in 1..want }.maxByOrNull { it.height }
+                        }
                         ?: QualityPlanner.defaultPlan(plans))?.let { Selection(it, null) }
                 }
 
@@ -195,7 +249,57 @@ class DownloadWorker(
                 sel.audio?.let { add(it to File(workDir, "${taskId}_a.part")) }
             }
 
+            // Batch 2: platforms handled by the universal engine (yt-dlp) are downloaded and merged BY the engine.
+            // Its output is renamed to the same ".part" shape the app's own downloader produces, so the finishing
+            // steps below (naming, MP3 encoding, publishing) are shared. Pause/cancel kill the engine process; the
+            // engine's own partial files stay on disk, so Resume continues instead of restarting.
+            val engineFormat: String? = if (isAudioTask) first.audio?.engineFormat else first.plan?.video?.engineFormat
+            var engineExt: String? = null
+
             save { copy(status = "Downloading") }
+
+            if (engineFormat != null) {
+                val total = (if (isAudioTask) first.audio else first.plan?.video)?.approxSizeBytes
+                if (total != null && workDir.usableSpace < total * 2) throw NoSpaceException()
+                var lastPct = -1
+                var lastSave = 0L
+                var lastNotify = 0L
+                val produced = try {
+                    YtDlpEngine.download(
+                        applicationContext, current.sourceUrl,
+                        // MKV keeps whatever codecs the site has, so the "prefer H.264 / M4A" hints are dropped for it.
+                        if (current.outputFormat == "mkv") engineFormat.replace("[vcodec^=avc]", "").replace("[ext=m4a]", "") else engineFormat,
+                        workDir, "${taskId}_eng", "task-$taskId", audioOnly = isAudioTask,
+                        container = if (current.outputFormat == "mkv") "mkv" else "mp4",
+                        // MP3 is encoded by the app's own encoder afterwards (chosen kbps); the other audio formats are converted by the engine.
+                        audioFormat = when (current.mediaType) {
+                            "audio_m4a" -> "m4a"
+                            "audio_x" -> current.outputFormat
+                            else -> null
+                        }
+                    ) { pct ->
+                        if (pct >= 0f) {
+                            val p = pct.toInt().coerceIn(0, 100)
+                            val now = SystemClock.elapsedRealtime()
+                            if (p != lastPct || now - lastSave >= 700L) {
+                                lastPct = p
+                                lastSave = now
+                                if (now - lastNotify >= 1000L || p == 100) {
+                                    lastNotify = now
+                                    showForeground(resolvedTitle ?: "HapipTube", p, total?.let { it * p / 100 } ?: -1L, total)
+                                }
+                                save { copy(bytesTotal = total, bytesDownloaded = if (total != null) total * p / 100 else 0L) }
+                            }
+                        }
+                    }
+                } catch (e: YtDlpEngine.EngineException) {
+                    if (e.kind == YtDlpEngine.Kind.NETWORK) throw IOException(e.message) else throw EngineFailure(codeFor(e.kind))
+                }
+                val part = File(workDir, if (isAudioTask) "${taskId}_a.part" else "${taskId}_v.part")
+                part.delete()
+                check(produced.renameTo(part)) { "تعذّر تجهيز الملف المُنزَّل" }
+                engineExt = produced.extension.lowercase().ifBlank { null }
+            } else {
 
             // Probe every part's size first (so disk space is checked BEFORE downloading anything), then download.
             // A dead signed URL (403/404/410) re-resolves the source and carries on with the SAME streams from the
@@ -259,7 +363,7 @@ class DownloadWorker(
                             val now = nowSave
                             if (percent >= 0 && (now - lastNotifyAt >= 1000L || percent == 100)) {
                                 lastNotifyAt = now
-                                showForeground(notifyTitle, percent)
+                                showForeground(notifyTitle, percent, sum, knownTotal)
                             }
                             save { copy(bytesTotal = knownTotal, bytesDownloaded = sum) }
                         }
@@ -274,12 +378,17 @@ class DownloadWorker(
                 }
             }
 
+            } // end of the app's own downloader branch
+
             save { copy(status = "Verifying") }
+            showForeground(current.title ?: "HapipTube", 100, phase = "جارٍ الدمج والتجهيز…")
             val sel = selection!!
             val parts = targets(sel)
             if (parts.any { it.second.length() <= 0L }) throw IOException("الملف المُنزَّل فارغ")
 
-            val safeTitle = sanitizeFileName((current.title ?: resolved.title).ifBlank { "media" })
+            // Playlist items: "007 - Title" so the files sort in playlist order (oldest = 1), inside the playlist's own folder.
+            val numberPrefix = current.playlistIndex?.let { FileNames.number(it, current.playlistTotal ?: it) + " - " }.orEmpty()
+            val safeTitle = numberPrefix + sanitizeFileName((current.title ?: resolved.title).ifBlank { "media" })
             val finalFile: File
             val displayName: String
             val mime: String
@@ -287,9 +396,10 @@ class DownloadWorker(
 
             if (!isAudioTask) {
                 val plan = sel.plan!!
-                displayName = "$safeTitle (${plan.label}).${plan.extension}"
-                mime = plan.mimeType
-                finalFile = File(workDir, "${taskId}_out.${plan.extension}")
+                val outExt = engineExt ?: plan.extension
+                displayName = "$safeTitle (${plan.label}).$outExt"
+                mime = if (engineExt != null) mimeForVideoExtension(outExt) else plan.mimeType
+                finalFile = File(workDir, "${taskId}_out.$outExt")
                 val videoPart = parts.last().second // video is always the last target
                 if (plan.audio == null) {
                     finalFile.delete()
@@ -305,11 +415,12 @@ class DownloadWorker(
                     }
                     videoPart.delete(); audioPart.delete()
                 }
-            } else if (current.mediaType == "audio_m4a") {
+            } else if (current.mediaType != "audio") {
                 val a = sel.audio!!
-                displayName = "$safeTitle (${a.fileExtension.uppercase()}).${a.fileExtension}"
-                mime = mimeForAudioExtension(a.fileExtension)
-                finalFile = File(workDir, "${taskId}_out.${a.fileExtension}")
+                val audioExt = engineExt ?: a.fileExtension
+                displayName = "$safeTitle (${audioExt.uppercase()}).$audioExt"
+                mime = mimeForAudioExtension(audioExt)
+                finalFile = File(workDir, "${taskId}_out.$audioExt")
                 finalFile.delete()
                 check(parts.first().second.renameTo(finalFile)) { "تعذّر إعادة تسمية الملف النهائي" }
             } else {
@@ -326,7 +437,7 @@ class DownloadWorker(
             // kept in the app folder and the task completes with that path instead of being thrown away/retried.
             val size = finalFile.length()
             val location = try {
-                MediaStorePublisher.publish(applicationContext, finalFile, displayName, mime, isAudioOut)
+                MediaStorePublisher.publish(applicationContext, finalFile, displayName, mime, isAudioOut, current.playlistName)
                     .also { if (it != finalFile.absolutePath) finalFile.delete() }
             } catch (e: CancellationException) {
                 throw e
@@ -337,6 +448,7 @@ class DownloadWorker(
             // The browser's cookies/headers are only needed to download; do not keep them in the database afterwards.
             save { copy(status = "Completed", destinationUri = location, bytesDownloaded = size, bytesTotal = size, errorCode = null, directHeaders = null) }
             finished = true
+            DownloadNotifications.completed(applicationContext, taskId, current.title ?: displayName, size, location, current.mediaType)
             return Result.success()
         } catch (e: CancellationException) {
             // Paused (keep the parts), cancelled (drop them), or stopped by the system (keep: it will resume).
@@ -346,8 +458,12 @@ class DownloadWorker(
             throw e
         } catch (e: NoSpaceException) {
             return fail("NoSpace")
+        } catch (e: EngineFailure) {
+            return fail(e.code)
+        } catch (e: MediaExtractorAdapter.PlaylistLinkException) {
+            return fail("IsPlaylist")
         } catch (e: MediaExtractorAdapter.ExtractionFailedException) {
-            return fail("ExtractionFailed")
+            return fail(codeFor((e.cause as? YtDlpEngine.EngineException)?.kind))
         } catch (e: AudioEncoderAdapter.EncodingFailedException) {
             return fail(if (e.cause is LinkageError) "Mp3Unavailable" else "EncodingFailed")
         } catch (e: MergeFailedException) {
@@ -365,7 +481,7 @@ class DownloadWorker(
         } finally {
             if (!finished) {
                 // Temporary merged output of an interrupted run is never reusable.
-                withContext(NonCancellable) { File(workDir, "${taskId}_out.mp4").delete(); File(workDir, "${taskId}_out.webm").delete(); File(workDir, "${taskId}_out.mp3").delete() }
+                withContext(NonCancellable) { workDir.listFiles()?.forEach { if (it.name.startsWith("${taskId}_out.")) it.delete() } }
             }
         }
     }
@@ -373,6 +489,14 @@ class DownloadWorker(
     /** The source is either a platform page (extractor / connector) or, for the browser's "download this file", a stored direct link. */
     private suspend fun resolveSource(task: DownloadTaskEntity): MediaExtractorAdapter.ResolvedMedia =
         DirectMedia.fromTask(task) ?: extractor.resolve(task.sourceUrl)
+
+    private fun mimeForVideoExtension(ext: String): String = when (ext.lowercase()) {
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "mov" -> "video/quicktime"
+        "3gp" -> "video/3gpp"
+        else -> "video/mp4"
+    }
 
     private fun mimeForAudioExtension(ext: String): String = when (ext.lowercase()) {
         "m4a", "mp4" -> "audio/mp4"
@@ -385,19 +509,5 @@ class DownloadWorker(
         else -> "audio/mp4"
     }
 
-    /** Removes characters illegal on common filesystems and caps the length (255-byte name limit). */
-    /** Cuts to at most [max] characters WITHOUT splitting an emoji (a lone half of a surrogate pair breaks file names). */
-    private fun truncateCodePoints(s: String, max: Int): String =
-        if (s.codePointCount(0, s.length) <= max) s else s.substring(0, s.offsetByCodePoints(0, max))
-
-    private fun sanitizeFileName(raw: String): String {
-        val cleaned = raw
-            // \p{Cf} = invisible format characters, incl. the right-to-left override used to fake file extensions.
-            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}\\p{Cf}]"), "_")
-            .trim()
-            .trim('.')
-            .let { truncateCodePoints(it, 80) }
-            .trim()
-        return cleaned.ifBlank { "media" }
-    }
+    private fun sanitizeFileName(raw: String): String = FileNames.sanitize(raw, 80)
 }

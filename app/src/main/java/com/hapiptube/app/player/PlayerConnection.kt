@@ -51,7 +51,10 @@ class PlayerConnection private constructor(context: Context) {
     }
 
     private fun start(controller: MediaController, items: List<MediaItem>, startIndex: Int) {
-        controller.setMediaItems(items, startIndex.coerceIn(0, items.size - 1), 0L)
+        val index = startIndex.coerceIn(0, items.size - 1)
+        // Continue from where this item stopped last time (library files only).
+        val resumeAt = items[index].mediaId.takeIf { it.toLongOrNull() != null }?.let { PlayerPrefs.position(appContext, it) } ?: 0L
+        controller.setMediaItems(items, index, resumeAt)
         controller.prepare()
         controller.play()
     }
@@ -85,6 +88,22 @@ class PlayerConnection private constructor(context: Context) {
                     .setExtras(extras)
                     .build()
             )
+            .build()
+        val controller = _controller.value
+        if (controller != null) {
+            start(controller, listOf(item), 0)
+        } else {
+            pending = listOf(item) to 0
+            connect()
+        }
+    }
+
+    /** Plays a file opened from another app ("Open with"). */
+    fun playUri(uri: Uri, title: String?) {
+        val item = MediaItem.Builder()
+            .setMediaId("ext:" + uri.hashCode())
+            .setUri(uri)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title ?: "HapipTube").build())
             .build()
         val controller = _controller.value
         if (controller != null) {

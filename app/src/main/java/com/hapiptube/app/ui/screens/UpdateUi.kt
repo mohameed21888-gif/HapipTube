@@ -1,5 +1,8 @@
 package com.hapiptube.app.ui.screens
 
+import com.hapiptube.app.ui.design.HapipButton
+import com.hapiptube.app.ui.design.HapipOutlinedButton
+
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.widget.Toast
@@ -58,7 +61,7 @@ fun UpdateDialog() {
             onDismissRequest = { UpdateManager.dismissDialog() },
             title = { Text("تحديث جديد متاح") },
             text = { Text("الإصدار ${s.offer.versionCode}" + sizeText(s.offer.sizeBytes)) },
-            confirmButton = { Button(onClick = { UpdateManager.download(context) }) { Text("تحميل") } },
+            confirmButton = { HapipButton(onClick = { UpdateManager.download(context) }) { Text("تحميل") } },
             dismissButton = { TextButton(onClick = { UpdateManager.dismissDialog() }) { Text("بعدين") } }
         )
         is UpdateUiState.Downloading -> AlertDialog(
@@ -74,7 +77,7 @@ fun UpdateDialog() {
             onDismissRequest = { UpdateManager.dismissDialog() },
             title = { Text("التحديث جاهز") },
             text = { Text("هيتفتح مثبّت أندرويد. بياناتك هتفضل زي ما هي.") },
-            confirmButton = { Button(onClick = { launchInstall(context, s.apkPath) }) { Text("تثبيت") } },
+            confirmButton = { HapipButton(onClick = { launchInstall(context, s.apkPath) }) { Text("تثبيت") } },
             dismissButton = { TextButton(onClick = { UpdateManager.dismissDialog() }) { Text("بعدين") } }
         )
         else -> Unit
@@ -103,12 +106,12 @@ fun UpdateCard() {
                 }
                 is UpdateUiState.ReadyToInstall -> {
                     Text("التحديث جاهز للتثبيت")
-                    Button(onClick = { launchInstall(context, s.apkPath) }) { Text("تثبيت") }
+                    HapipButton(onClick = { launchInstall(context, s.apkPath) }) { Text("تثبيت") }
                 }
                 is UpdateUiState.Error -> Text(s.message)
             }
             if (state !is UpdateUiState.Checking && state !is UpdateUiState.Downloading && state !is UpdateUiState.Disabled) {
-                OutlinedButton(onClick = { UpdateManager.check() }) { Text("افحص التحديثات") }
+                HapipOutlinedButton(onClick = { UpdateManager.check() }) { Text("افحص التحديثات") }
             }
         }
     }
@@ -118,5 +121,5 @@ fun UpdateCard() {
 private fun OfferRow(offer: UpdateOffer) {
     val context = LocalContext.current
     Text("إصدار جديد ${offer.versionCode}" + sizeText(offer.sizeBytes))
-    Button(onClick = { UpdateManager.download(context) }) { Text("تحميل") }
+    HapipButton(onClick = { UpdateManager.download(context) }) { Text("تحميل") }
 }

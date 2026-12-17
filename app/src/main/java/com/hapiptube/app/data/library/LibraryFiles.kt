@@ -13,9 +13,27 @@ import java.io.File
  */
 object LibraryFiles {
 
+    /**
+     * The database stores either a `content://` URI or a bare absolute path (Android 7-9 "legacy" publishing and the
+     * private-folder fallback). `Uri.parse("/storage/...")` has no scheme, so the old code sent bare paths to the
+     * ContentResolver, which failed, and every file looked missing ("الملف غير موجود"). This turns both forms into a Uri.
+     */
+    fun toUri(stored: String): Uri =
+        if (stored.startsWith("/")) Uri.fromFile(File(stored)) else Uri.parse(stored)
+
+    /** A Uri another app may read: file paths go through FileProvider (a raw file:// Uri throws on Android 7+). */
+    private fun shareable(context: Context, stored: String): Uri {
+        val uri = toUri(stored)
+        return if (uri.scheme == "file") {
+            try {
+                androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", File(uri.path ?: return uri))
+            } catch (e: Exception) { uri }
+        } else uri
+    }
+
     /** True if the file behind [uriString] can still be opened. Any failure counts as "gone" (never throws). */
     fun exists(context: Context, uriString: String): Boolean = try {
-        val uri = Uri.parse(uriString)
+        val uri = toUri(uriString)
         if (uri.scheme == "file") {
             uri.path?.let { File(it).exists() } ?: false
         } else {
@@ -27,7 +45,7 @@ object LibraryFiles {
 
     /** Deletes the media file. Returns true when it is gone afterwards (already missing counts as success). */
     fun delete(context: Context, uriString: String): Boolean = try {
-        val uri = Uri.parse(uriString)
+        val uri = toUri(uriString)
         when {
             uri.scheme == "file" -> uri.path?.let { File(it).delete() || !File(it).exists() } ?: false
             DocumentsContract.isDocumentUri(context, uri) -> DocumentsContract.deleteDocument(context.contentResolver, uri)
@@ -38,8 +56,8 @@ object LibraryFiles {
     }
 
     /** A chooser intent that shares the file itself (not its link). The receiving app gets temporary read access. */
-    fun shareIntent(uriString: String, mediaType: String): Intent {
-        val uri = Uri.parse(uriString)
+    fun shareIntent(context: Context, uriString: String, mediaType: String): Intent {
+        val uri = shareable(context, uriString)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = if (mediaType.startsWith("audio")) "audio/*" else "video/*"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -49,9 +67,9 @@ object LibraryFiles {
     }
 
     /** "Open with…": lets another player app open the file. */
-    fun viewIntent(uriString: String, mediaType: String): Intent {
+    fun viewIntent(context: Context, uriString: String, mediaType: String): Intent {
         val view = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(uriString), if (mediaType.startsWith("audio")) "audio/*" else "video/*")
+            setDataAndType(shareable(context, uriString), if (mediaType.startsWith("audio")) "audio/*" else "video/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return Intent.createChooser(view, "فتح بواسطة").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

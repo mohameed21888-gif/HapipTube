@@ -28,6 +28,25 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import com.hapiptube.app.player.PlayerConnection
 import com.hapiptube.app.ui.theme.Hapip
+import com.hapiptube.app.ui.design.hapipPanel
+import androidx.compose.foundation.layout.Box
+
+/** True while something is loaded in the player (the mini bar is visible then). Used to keep lists clear of a floating bar. */
+@Composable
+fun rememberHasMedia(): Boolean {
+    val controller by PlayerConnection.getInstance(LocalContext.current).controller.collectAsState()
+    val c = controller ?: return false
+    var has by remember(c) { mutableStateOf(c.mediaItemCount > 0) }
+    DisposableEffect(c) {
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) { has = c.mediaItemCount > 0 }
+        }
+        c.addListener(listener)
+        has = c.mediaItemCount > 0
+        onDispose { c.removeListener(listener) }
+    }
+    return has
+}
 
 /** Slim "now playing" bar above the navigation; hidden when nothing is loaded. Tap opens the full player. */
 @Composable
@@ -54,10 +73,8 @@ fun MiniPlayer(onOpen: () -> Unit) {
     }
 
     if (!hasMedia) return
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = Hapip.extras.palette.surface2,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clickable(onClick = onOpen)
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).hapipPanel(MaterialTheme.shapes.large).clickable(onClick = onOpen)
     ) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title.ifBlank { "قيد التشغيل" }, maxLines = 1, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))

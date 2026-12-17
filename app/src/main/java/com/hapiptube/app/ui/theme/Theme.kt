@@ -2,6 +2,7 @@ package com.hapiptube.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -109,6 +110,10 @@ fun HapipTubeTheme(content: @Composable () -> Unit) {
         LocalHapip provides HapipExtras(palette, accent, design),
         LocalLayoutDirection provides LayoutDirection.Rtl
     ) {
-        MaterialTheme(colorScheme = scheme, shapes = shapes, typography = typographyFor(design), content = content)
+        MaterialTheme(colorScheme = scheme, shapes = shapes, typography = typographyFor(design)) {
+            // Batch 1 (dark-mode invisible text): outside a Material Surface/Scaffold, LocalContentColor stays at its default
+            // (black), so every plain Text was black-on-dark in dark mode. Set it once for the whole tree.
+            CompositionLocalProvider(LocalContentColor provides scheme.onBackground, content = content)
+        }
     }
 }

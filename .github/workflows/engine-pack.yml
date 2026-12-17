@@ -1,0 +1,109 @@
+# D-037: publish a SIGNED yt-dlp engine pack for the app (assets of the release named "engine").
+# Daily: if the official yt-dlp stable release is newer than the published pack, verify it against the checksum yt-dlp
+# publishes, check that it runs, sign the manifest with ENGINE_SIGNING_KEY, and replace the pack assets.
+# The pack never touches the APK release: this release is a pre-release and is never "latest" (the in-app APK updater
+# reads /releases/latest).
+name: Engine pack
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: engine-pack
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.ref == 'refs/heads/main'
+    # Security audit M1: put ENGINE_SIGNING_KEY in this environment and restrict it to the main branch (no required reviewers,
+    # or the daily run would wait for approval): Settings > Environments > engine-signing. Other branches then cannot read it.
+    environment: engine-signing
+    steps:
+      - name: Check secret is configured
+        env:
+          KEY: ${{ secrets.ENGINE_SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "ENGINE_SIGNING_KEY is not set yet - see tools/engine/gen_keys.sh. Nothing to do."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Latest official yt-dlp stable
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/yt-dlp/yt-dlp/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]] || { echo "unexpected tag: $tag"; exit 1; }
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Skip when this version is already published
+        if: env.SKIP != '1'
+        run: |
+          set -euo pipefail
+          cur=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/engine/engine.json" 2>/dev/null | sed -n 's/.*"ytdlp_version":"\([^"]*\)".*/\1/p' || true)
+          echo "published: ${cur:-none}, upstream: $TAG"
+          if [ "$cur" = "$TAG" ]; then echo "SKIP=1" >> "$GITHUB_ENV"; fi
+
+      - name: Download and verify yt-dlp
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir pack
+          gh release download "$TAG" --repo yt-dlp/yt-dlp --pattern yt-dlp --pattern SHA2-256SUMS --dir pack
+          cd pack
+          grep -E '^[0-9a-f]{64} [ *]yt-dlp$' SHA2-256SUMS | sha256sum -c -
+          # Remember the verified hash: the file is executed below and must still match afterwards (audit M2).
+          sha256sum yt-dlp | cut -d' ' -f1 > "$RUNNER_TEMP/verified.sha256"
+
+      # Runs the downloaded file, so: no token, no secrets, a clean environment (it cannot write to GITHUB_ENV / PATH files).
+      - name: Check that it runs
+        if: env.SKIP != '1'
+        run: |
+          set -euo pipefail
+          v=$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" python3 pack/yt-dlp --version)
+          [ "$v" = "$TAG" ] || { echo "version mismatch: $v"; exit 1; }
+          [ "$(sha256sum pack/yt-dlp | cut -d' ' -f1)" = "$(cat "$RUNNER_TEMP/verified.sha256")" ] || { echo "file changed while running"; exit 1; }
+
+      - name: Write manifest and sign it
+        if: env.SKIP != '1'
+        env:
+          KEY: ${{ secrets.ENGINE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          cd pack
+          sha=$(sha256sum yt-dlp | cut -d' ' -f1)
+          [ "$sha" = "$(cat "$RUNNER_TEMP/verified.sha256")" ] || { echo "file differs from the verified one"; exit 1; }
+          size=$(stat -c %s yt-dlp)
+          printf '{"format":1,"ytdlp_version":"%s","sha256":"%s","size":%s}' "$TAG" "$sha" "$size" > engine.json
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/engine_key.pem"
+          openssl dgst -sha256 -sign "$RUNNER_TEMP/engine_key.pem" -out engine.sig.der engine.json
+          openssl ec -in "$RUNNER_TEMP/engine_key.pem" -pubout -out "$RUNNER_TEMP/engine_pub.pem" 2>/dev/null
+          openssl dgst -sha256 -verify "$RUNNER_TEMP/engine_pub.pem" -signature engine.sig.der engine.json
+          base64 -w0 engine.sig.der > engine.json.sig
+          rm -f "$RUNNER_TEMP/engine_key.pem" engine.sig.der
+
+      - name: Publish pack assets
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh release view engine >/dev/null 2>&1; then
+            gh release create engine --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Engine pack" --notes "Signed yt-dlp engine pack read by the app. Not an app release."
+          fi
+          gh release upload engine pack/yt-dlp pack/engine.json pack/engine.json.sig --clobber
+          echo "Published yt-dlp $TAG"

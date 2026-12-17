@@ -138,12 +138,18 @@ class NewPipeExtractorAdapter : MediaExtractorAdapter {
     private fun toVideoOption(stream: VideoStream): MediaExtractorAdapter.StreamOption? {
         if (!isDirectlyDownloadable(stream)) return null
         val url = stream.content ?: return null
-        val height = stream.height.takeIf { it > 0 }
+        // Quality is named by the SHORT side ("1080p" for both 1920x1080 and a vertical 1080x1920 Short). Using the long side made
+        // vertical videos look like 1920p and fall outside the default 1080p cap.
+        val longSide = stream.height.takeIf { it > 0 }
+        // Only portrait video (taller than wide) uses its width; letterboxed/ultra-wide landscape keeps its real height.
+        val shortSide = if (stream.width > 0 && longSide != null && longSide > stream.width) stream.width else longSide
+        val height = shortSide
             ?: stream.resolution.orEmpty().takeWhile(Char::isDigit).toIntOrNull() ?: 0
         return MediaExtractorAdapter.StreamOption(
             label = stream.resolution.orEmpty().ifBlank { "جودة غير معروفة" },
             mimeType = stream.format?.mimeType.orEmpty(),
-            approxSizeBytes = null, // size comes from a Range probe at download time, never invented here.
+            // The size the server itself declares for this stream (YouTube "contentLength"); null when it does not say. Never guessed.
+            approxSizeBytes = stream.itagItem?.contentLength?.takeIf { it > 0 },
             streamUrl = url,
             fileExtension = stream.format?.suffix.orEmpty().ifBlank { "mp4" },
             itag = stream.itag,
@@ -162,13 +168,18 @@ class NewPipeExtractorAdapter : MediaExtractorAdapter {
         return MediaExtractorAdapter.StreamOption(
             label = kbps?.let { "${it}kbps" } ?: "جودة صوت غير معروفة",
             mimeType = stream.format?.mimeType.orEmpty(),
-            approxSizeBytes = null,
+            approxSizeBytes = stream.itagItem?.contentLength?.takeIf { it > 0 },
             streamUrl = url,
             fileExtension = stream.format?.suffix.orEmpty().ifBlank { "m4a" },
             bitrateKbps = kbps,
             itag = stream.itag,
             codec = stream.codec,
-            userAgent = userAgentFor(url)
+            userAgent = userAgentFor(url),
+            // Multi-language videos: which track this is (compared by name, so a renamed constant cannot break compilation).
+            audioTrack = stream.audioTrackType?.name,
+            audioTrackId = stream.audioTrackId,
+            audioLanguage = stream.audioLocale?.getDisplayLanguage(java.util.Locale("ar"))?.takeIf { it.isNotBlank() }
+                ?: stream.audioTrackName?.takeIf { it.isNotBlank() }
         )
     }
 }

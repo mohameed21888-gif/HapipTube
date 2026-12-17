@@ -20,6 +20,8 @@ android {
         versionName = "0.8.0+$versionCode"
         // owner/name of the GitHub repo the in-app updater reads releases from. CI sets it from github.repository;
         // empty (local build) turns the update check off instead of guessing a repo.
+        // Batch 2: same single CPU type for debug builds so CI builds stay small and quick.
+        ndk { abiFilters += listOf("arm64-v8a") }
         buildConfigField("String", "UPDATE_REPO", "\"${System.getenv("HAPIPTUBE_UPDATE_REPO") ?: ""}\"")
     }
 
@@ -44,7 +46,8 @@ android {
             // D-016 item 11: ONE APK that carries both 64-bit and 32-bit ARM native libs (the only native lib is the small
             // MP3 encoder, so this costs little). x86 stays debug-only. The file keeps the name HapipTube-<N>-arm64-v8a.apk
             // so the in-app updater's name contract does not change.
-            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+            // Batch 2 (ADR D-028): arm64 only. The bundled Python + FFmpeg engine is large per CPU type; the owner's phone is arm64.
+            ndk { abiFilters += listOf("arm64-v8a") }
             // Per D-011's lightness principle: this is the single biggest real APK-size lever
             // (HapipTube_SKILL.md §9), now turned on for the build CI actually ships.
             isMinifyEnabled = true
@@ -71,6 +74,9 @@ android {
     }
 
     packaging {
+        // Batch 2: the yt-dlp engine's Python/FFmpeg ship as executables inside lib*.so files; Android must extract
+        // them to disk (nativeLibraryDir) so they can be launched as processes.
+        jniLibs { useLegacyPackaging = true }
         resources {
             // Several dependencies (NewPipeExtractor + its transitive libs, OkHttp, Compose) each ship the
             // same license/metadata files under META-INF; without excludes the build can fail with
@@ -106,18 +112,14 @@ dependencies {
     // --- Background downloads ---
     implementation("androidx.work:work-runtime-ktx:2.12.0")
 
-    // --- Media3 (Phase 5 — included now so Gradle sync is verified early) ---
-    // Deliberately NOT media3-exoplayer: for local-file-only playback (we only ever play what we
-    // already downloaded — no DASH/HLS, no adaptive streaming, no DRM) ExoPlayer's engine is pure
-    // overhead. We get the same professional MediaSession/notification/lock-screen/Bluetooth
-    // integration via media3-session alone, backed by a custom lightweight Player that wraps
-    // native android.media.MediaPlayer — this is Media3's own documented pattern (SimpleBasePlayer:
-    // "a Player implementation that reduces the number of methods to implement to a minimum...
-    // when using a custom player that you want to connect to a MediaSession"), not a workaround.
+    // --- Media3 (D-035: ExoPlayer plays everything; the old MediaPlayer wrapper was removed) ---
+    // Playback runs in PlaybackService (ExoPlayer + MediaSession). media3-transformer below already carried the
+    // ExoPlayer engine into the APK, so using it for playback adds no size.
+    implementation("androidx.media3:media3-exoplayer:1.10.1")
     implementation("androidx.media3:media3-session:1.10.1")
     implementation("androidx.media3:media3-common:1.10.1")
     // Trim / compress / extract audio (D-016 item 7). Transformer is the one media3 module that brings the ExoPlayer
-    // decoding stack with it; playback itself still uses HapipPlayer (D-011), this is only used for editing files.
+    // decoding stack with it; playback uses the same ExoPlayer engine through PlaybackService (D-035); Transformer is used for editing files.
     implementation("androidx.media3:media3-transformer:1.10.1")
     implementation("androidx.media3:media3-effect:1.10.1")
     // media3-ui intentionally absent: D-011 says session + common ONLY. It is View/AppCompat based and
@@ -126,6 +128,11 @@ dependencies {
     // --- Extraction engine candidate A (see data/extractor/README-POC.md for the A/B comparison) ---
     // GPLv3 — isolation behind ExtractorAdapter is mandatory per HapipTube_SKILL.md §5.
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+
+    // --- Universal download engine (Batch 2, ADR D-028): yt-dlp + Python + FFmpeg + QuickJS, wrapped by youtubedl-android ---
+    // GPLv3-compatible (app is GPLv3). Used ONLY through data/engine/YtDlpEngine.kt (isolation boundary, SKILL section 5).
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

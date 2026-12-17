@@ -1,5 +1,7 @@
 package com.hapiptube.app.ui.components
 
+import com.hapiptube.app.ui.design.HapipButton
+
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -134,7 +136,7 @@ fun EditSheet(task: DownloadTaskEntity, onDismiss: () -> Unit, onResult: (String
                 Text("جارٍ التنفيذ… $progress%")
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(
+            HapipButton(
                 onClick = { if (running) { job?.cancel(); running = false } else start() },
                 enabled = source != null && (kind != EditKind.TRIM || durationMs > 0)
             ) { Text(if (running) "إلغاء" else "ابدأ") }

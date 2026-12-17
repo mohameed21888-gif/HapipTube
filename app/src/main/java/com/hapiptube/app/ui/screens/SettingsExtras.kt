@@ -1,5 +1,35 @@
 package com.hapiptube.app.ui.screens
 
+import com.hapiptube.app.ui.design.HapipButton
+import com.hapiptube.app.ui.design.HapipOutlinedButton
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
+import com.hapiptube.app.R
+import kotlinx.coroutines.launch
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -82,8 +112,8 @@ private fun FolderPicker(isAudio: Boolean, title: String, defaultName: String) {
         Text(title, style = MaterialTheme.typography.titleSmall)
         Text(current?.let { describeTree(it) } ?: "الافتراضي: $defaultName", color = Hapip.extras.palette.muted)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { picker.launch(null) }) { Text("اختيار مجلد") }
-            if (current != null) OutlinedButton(onClick = { DownloadSettings.setTreeUri(context, isAudio, null); current = null }) { Text("الافتراضي") }
+            HapipOutlinedButton(onClick = { picker.launch(null) }) { Text("اختيار مجلد") }
+            if (current != null) HapipOutlinedButton(onClick = { DownloadSettings.setTreeUri(context, isAudio, null); current = null }) { Text("الافتراضي") }
         }
         note?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
@@ -155,8 +185,8 @@ private fun BackupButtons() {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("يحفظ التصميم والسمة والألوان وأسلوب الرئيسية والأيقونة. لا يحفظ التنزيلات ولا المجلدات.", color = Hapip.extras.palette.muted)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { export.launch("hapiptube-settings.json") }) { Text("حفظ نسخة") }
-            OutlinedButton(onClick = { import.launch(arrayOf("application/json", "text/plain")) }) { Text("استرجاع نسخة") }
+            HapipOutlinedButton(onClick = { export.launch("hapiptube-settings.json") }) { Text("حفظ نسخة") }
+            HapipOutlinedButton(onClick = { import.launch(arrayOf("application/json", "text/plain")) }) { Text("استرجاع نسخة") }
         }
         status?.let { Text(it) }
     }
@@ -165,23 +195,122 @@ private fun BackupButtons() {
 // ---------------------------------------------------------------- about the developer
 
 private const val DEV_PHONE = "01114917064"
+private const val DEV_NAME = "Mohammed Hassan Hapip"
 
 internal fun LazyListScope.privacySection() {
     group("الخصوصية")
     item { BrowserDataCard() }
+    item { WipeAllDataCard() }
 }
 
 @Composable
 private fun BrowserDataCard() {
+    val context = LocalContext.current
     var cleared by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("المتصفح الداخلي يحتفظ بتسجيل دخولك في المواقع (كوكيز) لتبقى حساباتك مفتوحة. يمكنك مسحها في أي وقت.", color = Hapip.extras.palette.muted)
-        OutlinedButton(onClick = {
-            android.webkit.CookieManager.getInstance().removeAllCookies(null)
-            android.webkit.CookieManager.getInstance().flush()
+        Text("يمسح كل جلسات تسجيل الدخول المحفوظة للمواقع (كوكيز) وتخزين صفحات الدخول. بعدها تحتاج لتسجيل الدخول من جديد لو أردت.", color = Hapip.extras.palette.muted)
+        HapipOutlinedButton(onClick = {
+            com.hapiptube.app.data.engine.EngineCookies.signOutAll(context)
             android.webkit.WebStorage.getInstance().deleteAllData()
             cleared = true
         }) { Text(if (cleared) "تم المسح" else "مسح بيانات المتصفح (الكوكيز والتخزين)") }
+    }
+}
+
+@Composable
+private fun WipeAllDataCard() {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var confirm by remember { mutableStateOf(false) }
+    var done by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("يمسح سجل التنزيلات وإعدادات المشغّل (المعادل وتخطي الصمت وأماكن التوقف) والترجمات وأماكن التوقف وجلسات الدخول وبيانات المتصفح. الفيديوهات والصوتيات التي نزّلتها تبقى على هاتفك ولا تُمسح. الأفضل ألا يكون هناك تنزيل شغّال.", color = Hapip.extras.palette.muted)
+        HapipOutlinedButton(onClick = { confirm = true }) { Text(if (done) "تم المسح" else "مسح كل بياناتي") }
+    }
+    if (confirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("مسح كل بياناتي؟") },
+            text = { Text("لا يمكن التراجع. ملفات الوسائط على الهاتف لن تُمسح.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirm = false
+                    scope.launch {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            try { com.hapiptube.app.data.local.AppDatabase.getInstance(context).clearAllTables() } catch (ignored: Exception) { }
+                            try { java.io.File(context.filesDir, "subtitles").deleteRecursively() } catch (ignored: Exception) { }
+                            for (name in listOf("player_prefs", "device_profile")) {
+                                try { context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear().commit() } catch (ignored: Exception) { }
+                            }
+                        }
+                        com.hapiptube.app.data.engine.EngineCookies.signOutAll(context)
+                        android.webkit.WebStorage.getInstance().deleteAllData()
+                        android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                        done = true
+                    }
+                }) { Text("مسح") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = false }) { Text("إلغاء") } }
+        )
+    }
+}
+
+internal fun LazyListScope.engineSection() {
+    group("محرك التنزيل العالمي")
+    item { EngineCard() }
+}
+
+@Composable
+private fun EngineCard() {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var version by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var auto by remember { mutableStateOf(com.hapiptube.app.data.engine.EnginePackStore.autoEnabled(context)) }
+    var canRollback by remember { mutableStateOf(com.hapiptube.app.data.engine.EnginePackStore.hasRollback(context)) }
+    fun refreshVersion() {
+        scope.launch {
+            version = com.hapiptube.app.data.engine.EnginePackStore.installedVersion(context)
+                ?: com.hapiptube.app.data.engine.YtDlpEngine.version(context)
+            canRollback = com.hapiptube.app.data.engine.EnginePackStore.hasRollback(context)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) { refreshVersion() }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            "هو الذي يقرأ روابط فيسبوك وX وتيك توك وإنستجرام وبقية المواقع. المواقع تغيّر نفسها كثيرًا، لذلك يُحدَّث المحرك وحده " +
+                "بدون تحديث التطبيق. كل تحديث يُتحقق من توقيعه قبل التثبيت، وإن لم يعمل تُعاد النسخة السابقة تلقائيًا.",
+            color = Hapip.extras.palette.muted
+        )
+        Text("إصدار المحرك: " + (version ?: "غير معروف بعد"))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.Switch(checked = auto, onCheckedChange = {
+                auto = it; com.hapiptube.app.data.engine.EnginePackStore.setAuto(context, it)
+            })
+            Text("تحديث المحرك تلقائيًا (مرة في اليوم)")
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HapipOutlinedButton(enabled = !busy, onClick = {
+                busy = true; status = "جارٍ البحث عن تحديث…"
+                scope.launch {
+                    status = com.hapiptube.app.data.engine.EnginePackStore.update(context).message
+                    refreshVersion()
+                    busy = false
+                }
+            }) { Text("تحديث المحرك الآن") }
+            if (canRollback) {
+                HapipOutlinedButton(enabled = !busy, onClick = {
+                    busy = true; status = "جارٍ الرجوع للنسخة السابقة…"
+                    scope.launch {
+                        status = com.hapiptube.app.data.engine.EnginePackStore.rollback(context).message
+                        refreshVersion()
+                        busy = false
+                    }
+                }) { Text("الرجوع للنسخة السابقة") }
+            }
+        }
+        status?.let { Text(it) }
     }
 }
 
@@ -199,8 +328,8 @@ private fun HealthCard() {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("يفحص الأشياء التي تفسّر غالبًا سبب فشل التنزيل. لا يغيّر أي إعداد، ولا يرسل شيئًا لأي جهة.", color = Hapip.extras.palette.muted)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { items = com.hapiptube.app.health.HealthCheck.run(context, tasks) }) { Text("افحص الآن") }
-            OutlinedButton(enabled = items != null, onClick = {
+            HapipButton(onClick = { items = com.hapiptube.app.health.HealthCheck.run(context, tasks) }) { Text("افحص الآن") }
+            HapipOutlinedButton(enabled = items != null, onClick = {
                 val text = com.hapiptube.app.health.HealthCheck.report(context, items.orEmpty(), tasks)
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
                 context.startActivity(Intent.createChooser(send, "مشاركة التقرير").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -211,13 +340,13 @@ private fun HealthCard() {
             Text("$mark ${h.title}: ${h.detail}")
         }
         if (com.hapiptube.app.health.CrashLog.last(context) != null) {
-            OutlinedButton(onClick = { com.hapiptube.app.health.CrashLog.clear(context); items = null }) { Text("مسح سجل الانهيار") }
+            HapipOutlinedButton(onClick = { com.hapiptube.app.health.CrashLog.clear(context); items = null }) { Text("مسح سجل الانهيار") }
         }
     }
 }
 
 internal fun LazyListScope.aboutSection() {
-    group("عن المطوّر")
+    group("لمحة عن المطور")
     item { DeveloperCard() }
 }
 
@@ -228,24 +357,51 @@ private fun DeveloperCard() {
     fun open(link: String) {
         try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { /* no app to open it */ }
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("محمد حسن هابيب", style = MaterialTheme.typography.titleMedium)
-        Text("Mohammed Hassan Hapip · مطوّر مصري", color = Hapip.extras.palette.muted)
-        Text("تطبيق HapipTube للاستخدام الشخصي والعائلي. للدعم أو الاقتراحات:")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { open("https://wa.me/2$DEV_PHONE") }) { Text("واتساب") }
-            Button(onClick = { open("https://t.me/+2$DEV_PHONE") }) { Text("تيليجرام") }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Image(
+            painter = painterResource(R.drawable.developer_photo),
+            contentDescription = "Mohammed Hassan Hapip",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(112.dp).shadow(6.dp, CircleShape).clip(CircleShape)
+        )
+        // The name stays in English whatever the app language (it is a proper name, never translated).
+        Text(DEV_NAME, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        // WhatsApp: icon + the number itself on the button.
+        HapipButton(
+            onClick = { open("https://wa.me/2$DEV_PHONE") },
+            containerColor = Color(0xFF25D366),
+            contentColor = Color.White
+        ) {
+            Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(DEV_PHONE, fontWeight = FontWeight.SemiBold)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { open("https://www.facebook.com/12345mohameed") }) { Text("فيسبوك") }
-            Button(onClick = { open("https://discord.gg/W9huVXkfg") }) { Text("ديسكورد") }
+        // Telegram / Facebook / Discord: icon-only round buttons that open the link.
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            SocialDot("Telegram", Color(0xFF229ED9), { open("https://t.me/MOHAMEED_HASSAN_H") }) {
+                Icon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+            SocialDot("Facebook", Color(0xFF1877F2), { open("https://www.facebook.com/12345mohameed") }) {
+                Text("f", color = Color.White, fontWeight = FontWeight.Black, fontSize = 26.sp)
+            }
+            SocialDot("Discord", Color(0xFF5865F2), { open("https://discord.gg/W9huVXkfg") }) {
+                Icon(Icons.Filled.SportsEsports, null, tint = Color.White, modifier = Modifier.size(24.dp))
+            }
         }
-        OutlinedButton(onClick = {
+        HapipOutlinedButton(onClick = {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("cash", DEV_PHONE)); copied = true
         }) { Text(if (copied) "تم نسخ الرقم" else "نسخ رقم محفظة كاش: $DEV_PHONE") }
-        Text("الدعم المالي اختياري تمامًا، ولا شيء في التطبيق مرتبط به.", color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall)
     }
+}
+
+@Composable
+private fun SocialDot(label: String, color: Color, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier.size(48.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(color)
+            .clickable(onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) { content() }
 }
 
 
@@ -301,12 +457,51 @@ private fun AboutCard() {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("HapipTube ${com.hapiptube.app.BuildConfig.VERSION_NAME}")
         Text("التطبيق مرخّص GPLv3 (نص الرخصة في ملف LICENSE بالمستودع).", color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall)
-        OutlinedButton(onClick = { open = !open }) { Text(if (open) "إخفاء التراخيص" else "التراخيص مفتوحة المصدر") }
+        HapipOutlinedButton(onClick = { open = !open }) { Text(if (open) "إخفاء التراخيص" else "التراخيص مفتوحة المصدر") }
         if (open) {
             LICENSES.forEach { (name, desc) ->
                 Text(name)
                 Text(desc, color = Hapip.extras.palette.muted, style = MaterialTheme.typography.bodySmall)
             }
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------- battery (Batch 4)
+
+internal fun LazyListScope.batterySection() {
+    group("التنزيل الطويل والبطارية")
+    item { BatteryCard() }
+}
+
+@Composable
+private fun BatteryCard() {
+    val context = LocalContext.current
+    val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+    var exempt by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(context.packageName)) }
+    // Coming back from the system screen refreshes the state.
+    val owner = context as? androidx.activity.ComponentActivity   // an Activity is a LifecycleOwner; no extra dependency needed
+    androidx.compose.runtime.DisposableEffect(owner) {
+        if (owner == null) return@DisposableEffect onDispose { }
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) exempt = pm.isIgnoringBatteryOptimizations(context.packageName)
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            if (exempt) "التطبيق مستثنى من توفير البطارية: التنزيلات الطويلة لن تُقطع."
+            else "بعض الهواتف توقف التنزيل الطويل عند إطفاء الشاشة. استثناء التطبيق من توفير البطارية يمنع ذلك (اختياري).",
+            color = Hapip.extras.palette.muted
+        )
+        if (!exempt) {
+            HapipOutlinedButton(onClick = {
+                try {
+                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) { /* no such screen on this phone */ }
+            }) { Text("فتح إعدادات البطارية") }
         }
     }
 }

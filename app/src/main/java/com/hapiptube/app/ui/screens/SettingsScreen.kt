@@ -1,5 +1,7 @@
 package com.hapiptube.app.ui.screens
 
+import com.hapiptube.app.ui.design.HapipButton
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -142,7 +144,7 @@ private fun SettingsPage(info: SettingsPageInfo, onBack: () -> Unit) {
 
                 iconSection()
             }
-            "downloads" -> storageSection()
+            "downloads" -> { storageSection(); batterySection() }
             "links" -> {
                 group("الروابط المشاركة من تطبيقات أخرى")
                 ShareMode.entries.forEach { m -> choice(m.arabicName, share == m) { UiSettings.setShare(m) } }
@@ -156,11 +158,13 @@ private fun SettingsPage(info: SettingsPageInfo, onBack: () -> Unit) {
             }
             "privacy" -> {
                 lockSection()
+                accountsSection()
                 privacySection()
             }
             "updates" -> {
                 group("التحديثات")
                 item { UpdateCard() }
+                engineSection()
                 sourcesSection()
                 connectorsSection()
             }
@@ -206,7 +210,7 @@ private fun ConnectorsCard() {
             Text("${c.displayName} · الإصدار ${c.version} · ${if (c.origin == ConnectorOrigin.UPDATED) "محدَّث" else "مدمج"}")
         }
         Text("تجريبية: لم تُختبر على جهاز حقيقي بعد، وقد تتوقف عندما يغيّر الموقع طريقته.", color = Hapip.extras.palette.muted)
-        Button(enabled = !busy, onClick = {
+        HapipButton(enabled = !busy, onClick = {
             busy = true; status = null
             scope.launch {
                 val r = store.refresh()

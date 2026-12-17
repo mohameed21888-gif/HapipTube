@@ -44,7 +44,35 @@ object SubtitleParser {
         return ((h * 60 + min) * 60 + sec) * 1000 + ms
     }
 
+    private val LRC_TIME = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+
+    /**
+     * LRC lyrics: lines like "[01:23.45] text" (a line may carry several time tags). A line stays until the next one starts;
+     * the last one is shown for 5 seconds.
+     */
+    fun parseLrc(text: String): List<Cue> {
+        val starts = ArrayList<Pair<Long, String>>()
+        for (line in text.replace("\r\n", "\n").replace('\r', '\n').removePrefix("\uFEFF").split('\n')) {
+            val tags = LRC_TIME.findAll(line).toList()
+            if (tags.isEmpty()) continue
+            val words = line.substring(tags.last().range.last + 1).trim()
+            if (words.isEmpty()) continue
+            for (t in tags) {
+                val min = t.groupValues[1].toLong()
+                val sec = t.groupValues[2].toLong()
+                val frac = t.groupValues[3].padEnd(3, '0').take(3).toLong()
+                starts.add(((min * 60 + sec) * 1000 + frac) to words)
+            }
+        }
+        starts.sortBy { it.first }
+        return starts.mapIndexed { i, (start, words) ->
+            val end = if (i + 1 < starts.size) starts[i + 1].first else start + 5_000L
+            Cue(start, if (end > start) end else start + 1L, words)
+        }
+    }
+
     fun parse(text: String): List<Cue> {
+        if (!text.contains("-->") && LRC_TIME.containsMatchIn(text)) return parseLrc(text)
         val lines = text.replace("\r\n", "\n").replace('\r', '\n').removePrefix("﻿").split('\n')
         val cues = ArrayList<Cue>()
         var i = 0

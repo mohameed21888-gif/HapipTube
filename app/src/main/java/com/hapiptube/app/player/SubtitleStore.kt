@@ -37,7 +37,7 @@ object SubtitleStore {
         } ?: throw IOException("تعذّر فتح الملف")
         val text = SubtitleParser.decode(bytes)
         val cues = SubtitleParser.parse(text)
-        if (cues.isEmpty()) throw IOException("لم أجد ترجمة صالحة في هذا الملف (المدعوم: SRT و VTT)")
+        if (cues.isEmpty()) throw IOException("لم أجد ترجمة صالحة في هذا الملف (المدعوم: SRT و VTT و LRC)")
         file(context, itemId).writeText(text, Charsets.UTF_8)
         return cues.size
     }

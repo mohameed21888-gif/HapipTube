@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Resource shrinking must not drop the yt-dlp file that the youtubedl-android library opens by name at runtime. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/ytdlp" />

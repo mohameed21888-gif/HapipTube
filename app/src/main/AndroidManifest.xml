@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Required on Android 13+ (API 33) for the download progress notification (DownloadWorker) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- ExoPlayer keeps the CPU awake while playing audio with the screen off (released as soon as playback stops). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Android 7-9 only (API 24-28): needed to save into the public Movies/Music folders. Android 10+ uses MediaStore and needs nothing. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -63,6 +66,15 @@
                 <data android:host="www.twitter.com" />
                 <data android:host="mobile.twitter.com" />
             </intent-filter>
+            <!-- "Open with HapipTube" for video / audio files from file managers, WhatsApp, etc. (Batch 5). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
         </activity>
 
         <!-- App icon choices (Settings > App icon). Exactly one alias is enabled; IconSwitcher flips them when the app is left. -->
@@ -105,6 +117,9 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Pause / Resume / Cancel buttons of the download notifications. Only our own PendingIntents use it. -->
+        <receiver android:name=".data.download.DownloadActionReceiver" android:exported="false" />
 
         <service
             android:name=".PasteTileService"

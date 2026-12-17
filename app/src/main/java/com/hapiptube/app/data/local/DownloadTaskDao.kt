@@ -33,6 +33,17 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks WHERE id = :id")
     suspend fun getById(id: Long): DownloadTaskEntity?
 
+    /** Batch 1: an earlier task for the same link and kind that is still running or finished (used to warn about duplicates). */
+    @Query("SELECT * FROM download_tasks WHERE sourceUrl = :url AND mediaType = :mediaType AND status NOT IN ('Cancelled', 'Failed') ORDER BY createdAt DESC LIMIT 1")
+    suspend fun findExisting(url: String, mediaType: String): DownloadTaskEntity?
+
+    /** Playlist items download one after another: how many items of the batch are being worked on right now (a Paused item also holds the chain until the user resumes it). */
+    @Query("SELECT COUNT(*) FROM download_tasks WHERE batchId = :batchId AND status IN ('Resolving', 'Downloading', 'Verifying', 'Retrying', 'Paused')")
+    suspend fun countRunningInBatch(batchId: String): Int
+
+    @Query("SELECT * FROM download_tasks WHERE batchId = :batchId AND status = 'Queued' ORDER BY playlistIndex ASC, id ASC LIMIT 1")
+    suspend fun nextQueuedInBatch(batchId: String): DownloadTaskEntity?
+
     @Query("DELETE FROM download_tasks WHERE id = :id")
     suspend fun delete(id: Long)
 

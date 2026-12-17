@@ -38,5 +38,15 @@ data class DownloadTaskEntity(
     val createdAt: Long,
     val updatedAt: Long,
     /** Picture shown in the lists (the source's thumbnail link). Filled by the worker after the link is read. Added in DB v5. */
-    val thumbnailUrl: String? = null
+    val thumbnailUrl: String? = null,
+    /** Playlist/channel name: the folder the files go into. Null for a single video. Added in DB v6. */
+    val playlistName: String? = null,
+    /** 1-based position inside the playlist (oldest = 1); drives the file-name number and the download order. Added in DB v6. */
+    val playlistIndex: Int? = null,
+    /** How many items the playlist had when queued; sets the zero-padding width of the number. Added in DB v6. */
+    val playlistTotal: Int? = null,
+    /** Chosen container/format other than the defaults: "mkv" | "webm" (video), "opus" | "flac" | "wav" (audio). Null = MP4 / MP3 / M4A. Added in DB v6. */
+    val outputFormat: String? = null,
+    /** Chosen audio language track of a multi-language video (Batch 3); null = the original track. Added in DB v6. */
+    val audioTrackId: String? = null
 )

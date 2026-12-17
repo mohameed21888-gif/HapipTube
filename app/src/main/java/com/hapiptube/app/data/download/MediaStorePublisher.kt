@@ -30,38 +30,59 @@ object MediaStorePublisher {
     private const val APP_FOLDER = "HapipTube"
 
     @Throws(IOException::class)
-    fun publish(context: Context, file: File, displayName: String, mimeType: String, isAudio: Boolean): String {
+    fun publish(context: Context, file: File, displayName: String, mimeType: String, isAudio: Boolean, subFolder: String? = null): String {
         val tree = DownloadSettings.treeUri(context, isAudio)
         if (tree != null) {
             try {
-                return publishToTree(context, tree, file, displayName, mimeType)
+                return publishToTree(context, tree, file, displayName, mimeType, subFolder)
             } catch (e: Exception) {
                 // Permission revoked / folder deleted: fall through to the default location instead of losing the file.
             }
         }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            publishToMediaStore(context, file, displayName, mimeType, isAudio)
+            publishToMediaStore(context, file, displayName, mimeType, isAudio, subFolder)
         } else {
-            publishLegacy(context, file, displayName, mimeType, isAudio)
+            publishLegacy(context, file, displayName, mimeType, isAudio, subFolder)
         }
     }
 
-    private fun publishToTree(context: Context, tree: android.net.Uri, file: File, displayName: String, mimeType: String): String {
+    /** Finds the child folder [name] of [parent] inside a picked tree, or creates it (playlist folders, Batch 2b). */
+    private fun findOrCreateDir(context: Context, tree: android.net.Uri, parent: android.net.Uri, name: String): android.net.Uri {
         val resolver = context.contentResolver
-        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val parentId = DocumentsContract.getDocumentId(parent)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        resolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+            null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1) == name && c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    return DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+                }
+            }
+        }
+        return DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
+            ?: throw IOException("تعذّر إنشاء مجلد القائمة")
+    }
+
+    private fun publishToTree(context: Context, tree: android.net.Uri, file: File, displayName: String, mimeType: String, subFolder: String?): String {
+        val resolver = context.contentResolver
+        var parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        if (!subFolder.isNullOrBlank()) parent = findOrCreateDir(context, tree, parent, subFolder)
         val doc = DocumentsContract.createDocument(resolver, parent, mimeType, displayName)
             ?: throw IOException("تعذّر إنشاء الملف في المجلد المخصص")
         try {
             val out = resolver.openOutputStream(doc) ?: throw IOException("تعذّر فتح الملف للكتابة")
             out.use { o -> file.inputStream().use { it.copyTo(o) } }
         } catch (e: Exception) {
-            try { DocumentsContract.deleteDocument(resolver, doc) } catch (_: Exception) {}
+            try { DocumentsContract.deleteDocument(resolver, doc) } catch (ignored: Exception) {}
             throw if (e is IOException) e else IOException("فشل نسخ الملف للمجلد المخصص", e)
         }
         return doc.toString()
     }
 
-    private fun publishToMediaStore(context: Context, file: File, displayName: String, mimeType: String, isAudio: Boolean): String {
+    private fun publishToMediaStore(context: Context, file: File, displayName: String, mimeType: String, isAudio: Boolean, subFolder: String?): String {
         val collection = if (isAudio) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         } else {
@@ -72,7 +93,7 @@ object MediaStorePublisher {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/$APP_FOLDER")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/$APP_FOLDER" + (subFolder?.takeIf { it.isNotBlank() }?.let { "/$it" } ?: ""))
             // Hidden from other apps until the copy is complete, so nobody sees a half-written file.
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
@@ -91,13 +112,14 @@ object MediaStorePublisher {
     }
 
     @Suppress("DEPRECATION") // getExternalStoragePublicDirectory is the only public-folder API below API 29
-    private fun publishLegacy(context: Context, file: File, displayName: String, mimeType: String, isAudio: Boolean): String {
+    private fun publishLegacy(context: Context, file: File, displayName: String, mimeType: String, isAudio: Boolean, subFolder: String?): String {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
             PackageManager.PERMISSION_GRANTED
         if (!granted) return file.absolutePath // stays private; the UI explains and the user can grant the permission
 
         val root = Environment.getExternalStoragePublicDirectory(if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES)
-        val dir = File(root, APP_FOLDER)
+        val base = File(root, APP_FOLDER)
+        val dir = if (subFolder.isNullOrBlank()) base else File(base, subFolder)
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("تعذّر إنشاء مجلد HapipTube")
         val target = uniqueFile(dir, displayName)
         val part = File(dir, target.name + ".part")

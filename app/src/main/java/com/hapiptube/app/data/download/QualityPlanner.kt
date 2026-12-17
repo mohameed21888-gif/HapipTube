@@ -45,6 +45,10 @@ object QualityPlanner {
                 Container.AS_IS -> video.mimeType.ifBlank { "video/mp4" }
             }
 
+        /** Download size shown to the user: picture + sound as the server declares them, or null when a part is unknown. */
+        val approxBytes: Long?
+            get() = video.approxSizeBytes?.let { v -> if (audio == null) v else audio.approxSizeBytes?.let { v + it } }
+
         /** Identifies exactly which streams were chosen, so a resumed task continues the SAME bytes after a URL refresh. */
         val streamKey: String
             get() = "v${video.itag}" + (audio?.let { "+a${it.itag}" } ?: "")
@@ -53,12 +57,24 @@ object QualityPlanner {
     private const val WEBM_MUXER_MIN_SDK = 26
     const val DEFAULT_MAX_HEIGHT = 1080
 
+    /**
+     * Which audio streams may be used: the chosen language track when the user picked one; otherwise the ORIGINAL track.
+     * (Before Batch 3 the highest bitrate won regardless of language, which silently picked a dubbed track on some videos.)
+     * A source with no track information (everything except multi-language YouTube videos) keeps all its streams.
+     */
+    fun audioPool(audio: List<StreamOption>, trackId: String? = null): List<StreamOption> {
+        if (trackId != null) audio.filter { it.audioTrackId == trackId }.takeIf { it.isNotEmpty() }?.let { return it }
+        return audio.filter { it.audioTrack == null || it.audioTrack == "ORIGINAL" }.ifEmpty { audio }
+    }
+
     fun plan(
         video: List<StreamOption>,
-        audio: List<StreamOption>,
+        audioAll: List<StreamOption>,
         sdkInt: Int,
-        fits: (StreamOption) -> Boolean
+        fits: (StreamOption) -> Boolean,
+        audioTrackId: String? = null
     ): List<Plan> {
+        val audio = audioPool(audioAll, audioTrackId)
         val bestM4a = audio.filter { isM4a(it) }.maxByOrNull { it.bitrateKbps ?: 0 }
         val bestOpus = audio.filter { isWebmAudio(it) }.maxByOrNull { it.bitrateKbps ?: 0 }
 
@@ -106,7 +122,8 @@ object QualityPlanner {
     fun byKey(plans: List<Plan>, key: String?): Plan? = key?.let { k -> plans.firstOrNull { it.streamKey == k } }
 
     /** Audio-only requests: highest bitrate wins (for MP3 it is the decode source, for M4A the file itself). */
-    fun bestAudio(audio: List<StreamOption>, preferM4a: Boolean): StreamOption? {
+    fun bestAudio(audioAll: List<StreamOption>, preferM4a: Boolean, trackId: String? = null): StreamOption? {
+        val audio = audioPool(audioAll, trackId)
         val pool = if (preferM4a) audio.filter { isM4a(it) }.ifEmpty { audio } else audio
         return pool.maxByOrNull { it.bitrateKbps ?: 0 }
     }

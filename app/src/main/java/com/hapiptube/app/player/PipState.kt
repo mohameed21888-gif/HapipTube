@@ -16,6 +16,11 @@ object PipState {
     @Volatile var eligible: Boolean = false
     @Volatile var aspect: Float = 16f / 9f
 
+    /** True while the player is full-screen landscape: the app frame hides its own back bar. */
+    private val _fullscreen = MutableStateFlow(false)
+    val fullscreen: StateFlow<Boolean> = _fullscreen
+    fun setFullscreen(value: Boolean) { _fullscreen.value = value }
+
     fun setInPip(value: Boolean) { _inPip.value = value }
 
     /** @return true when the window was asked to enter PiP. */

@@ -3,4 +3,8 @@
     <!-- UpdateInstaller saves the verified update APK in the app's private files/updates/ and hands it to the system installer.
          Nothing else is shared through this provider (phase 6 audit: the unused external "downloads/" entry was removed). -->
     <files-path name="updates" path="updates/" />
+    <!-- Batch 1: sharing/opening downloaded files that are stored as bare paths (Android 7-9 public folders, private fallback). -->
+    <external-path name="movies" path="Movies/HapipTube/" />
+    <external-path name="music" path="Music/HapipTube/" />
+    <external-files-path name="app_media" path="." />
 </paths>

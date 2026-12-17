@@ -1,9 +1,12 @@
 package com.hapiptube.app.ui.screens
 
+import com.hapiptube.app.ui.design.HapipButton
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,8 +68,12 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 @Composable
 fun HomeTab(onOpenDownloads: () -> Unit, onPlayStarted: () -> Unit = {}) {
-    val repository = DownloadRepository.getInstance(LocalContext.current)
+    val context = LocalContext.current
+    val repository = DownloadRepository.getInstance(context)
+    val connection = com.hapiptube.app.player.PlayerConnection.getInstance(context)
     val scope = rememberCoroutineScope()
+    var cats by remember { mutableStateOf(com.hapiptube.app.data.download.TrendingCategories.selected(context)) }
+    var deleteFor by remember { mutableStateOf<DownloadTaskEntity?>(null) }
     val mode by UiSettings.home.collectAsState()
     val tasks by repository.observeAll().collectAsState(initial = emptyList())
     val clipboard = LocalClipboardManager.current
@@ -89,10 +96,11 @@ fun HomeTab(onOpenDownloads: () -> Unit, onPlayStarted: () -> Unit = {}) {
 
     LaunchedEffect(message) { if (message != null) { delay(4000); message = null } }
 
-    LaunchedEffect(mode.trending) {
-        if (mode.trending && trending == null) {
+    LaunchedEffect(mode.trending, cats) {
+        if (mode.trending) {
+            trending = null; trendingError = false
             try {
-                trending = repository.trending()
+                trending = repository.trendingFor(cats)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -186,7 +194,7 @@ fun HomeTab(onOpenDownloads: () -> Unit, onPlayStarted: () -> Unit = {}) {
         }
         item {
             val isLink = LinkExtractor.firstUrl(text) != null
-            Button(onClick = { submit() }, enabled = text.isNotBlank() && !searching, modifier = Modifier.fillMaxWidth()) {
+            HapipButton(onClick = { submit() }, enabled = text.isNotBlank() && !searching, modifier = Modifier.fillMaxWidth()) {
                 Text(if (isLink || !mode.search) "تنزيل" else "بحث")
             }
         }
@@ -203,18 +211,80 @@ fun HomeTab(onOpenDownloads: () -> Unit, onPlayStarted: () -> Unit = {}) {
             item { SectionHeader("آخر التنزيلات", "عرض الكل", onOpenDownloads) }
             val recent = tasks.take(5)
             if (recent.isEmpty()) item { Text("لا توجد تنزيلات بعد.", color = Hapip.extras.palette.muted) }
-            else items(recent, key = { "t-" + it.id }) { RecentRow(it, repository, scope) }
+            else items(recent, key = { "t-" + it.id }) { task ->
+                RecentRow(
+                    task, repository, scope,
+                    // Same as the downloads tab: tap plays a finished item, long-press opens the delete choices.
+                    onClick = { if (task.status == "Completed" && task.destinationUri != null) { connection.play(listOf(task), 0); onPlayStarted() } },
+                    onLongClick = { deleteFor = task }
+                )
+            }
         }
 
         if (mode.trending) {
-            item { SectionHeader("الرائج الآن", "يوتيوب") }
+            item { SectionHeader("الرائج في مصر") }
+            item {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        androidx.compose.material3.FilterChip(
+                            selected = cats.isEmpty(),
+                            onClick = { cats = emptySet(); com.hapiptube.app.data.download.TrendingCategories.setSelected(context, cats) },
+                            label = { Text("الكل") }
+                        )
+                    }
+                    items(com.hapiptube.app.data.download.TrendingCategories.ALL, key = { it.id }) { c ->
+                        androidx.compose.material3.FilterChip(
+                            selected = c.id in cats,
+                            onClick = {
+                                cats = if (c.id in cats) cats - c.id else cats + c.id
+                                com.hapiptube.app.data.download.TrendingCategories.setSelected(context, cats)
+                            },
+                            label = { Text(c.label) }
+                        )
+                    }
+                }
+            }
             val list = trending
             when {
                 list != null -> items(list.take(10), key = { "tr-" + it.url }) { card -> VideoRow(card) { sheetUrl = card.url } }
-                trendingError -> item { Text("قائمة الرائج غير متاحة حاليًا.", color = Hapip.extras.palette.muted) }
+                trendingError -> item { Text("تعذّر تحميل الرائج الآن. تأكد من الاتصال وحاول لاحقًا.", color = Hapip.extras.palette.muted) }
                 else -> item { Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
             }
         }
+    }
+
+    deleteFor?.let { t ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { deleteFor = null },
+            title = { Text(t.title ?: t.sourceUrl, maxLines = 2) },
+            text = { Text("إزالة من القائمة تُبقي الملف على الهاتف. الحذف النهائي يمسح الملف ولا يمكن استرجاعه.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteFor = null
+                    scope.launch {
+                        val gone = if (t.status == "Completed" && t.destinationUri != null)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.hapiptube.app.data.library.LibraryFiles.delete(context, t.destinationUri) }
+                        else true
+                        if (t.status != "Completed" && t.status != "Failed" && t.status != "Cancelled") repository.cancel(t.id)
+                        repository.removeFromLibrary(t.id)
+                        message = if (gone) "تم الحذف نهائيًا" else "أُزيل من القائمة، وتعذّر حذف الملف (قد يكون مملوكًا لتطبيق آخر)"
+                    }
+                }) { Text("حذف نهائي", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        deleteFor = null
+                        scope.launch {
+                            if (t.status != "Completed" && t.status != "Failed" && t.status != "Cancelled") repository.cancel(t.id)
+                            repository.removeFromLibrary(t.id)
+                            message = "أُزيل من القائمة"
+                        }
+                    }) { Text("إزالة من القائمة") }
+                    TextButton(onClick = { deleteFor = null }) { Text("إلغاء") }
+                }
+            }
+        )
     }
 
     sheetUrl?.let { url ->
@@ -254,11 +324,18 @@ private fun VideoRow(card: VideoCard, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RecentRow(task: DownloadTaskEntity, repository: DownloadRepository, scope: kotlinx.coroutines.CoroutineScope) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun RecentRow(
+    task: DownloadTaskEntity, repository: DownloadRepository, scope: kotlinx.coroutines.CoroutineScope,
+    onClick: () -> Unit, onLongClick: () -> Unit
+) {
     val total = task.bytesTotal
     val done = task.bytesDownloaded
     val speed = com.hapiptube.app.ui.components.rememberSpeedBps(done, task.status == "Downloading")
-    Card(colors = CardDefaults.cardColors(containerColor = Hapip.extras.palette.surface), modifier = Modifier.fillMaxWidth()) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Hapip.extras.palette.surface),
+        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             com.hapiptube.app.ui.components.TaskThumbnail(task.thumbnailUrl, task.mediaType.startsWith("audio"), Modifier.width(88.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

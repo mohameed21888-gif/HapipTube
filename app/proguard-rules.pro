@@ -29,3 +29,16 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -keep class androidx.media3.** { *; }
+
+# ---- Universal engine (Batch 2): youtubedl-android loads its helpers and parses JSON by reflection ----
+-keep class com.yausername.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-keepclassmembers class * { @com.fasterxml.jackson.annotation.* *; }
+-dontwarn com.fasterxml.jackson.databind.**
+-dontwarn java.beans.**
+-dontwarn org.apache.commons.compress.**
+# Optional classes that jackson / commons-compress mention but the app never uses (R8 would otherwise stop the release build):
+-dontwarn org.w3c.dom.**
+-dontwarn org.tukaani.xz.**
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.brotli.dec.**

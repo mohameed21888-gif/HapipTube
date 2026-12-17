@@ -142,6 +142,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        // A video / audio file opened with HapipTube from another app plays in the player.
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val data = intent.data
+            val type = intent.type ?: data?.let { try { contentResolver.getType(it) } catch (e: Exception) { null } }
+            val isMedia = type?.startsWith("video/") == true || type?.startsWith("audio/") == true
+            if (data != null && isMedia && (data.scheme == "content" || data.scheme == "file")) {
+                // Keep read access after this task ends, when the provider allows it (otherwise playback works while the app stays open).
+                try { contentResolver.takePersistableUriPermission(data, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) { /* not offered */ }
+                com.hapiptube.app.player.PlayerConnection.getInstance(this).playUri(data, displayNameOf(data))
+                com.hapiptube.app.data.sources.OpenPlayerInbox.request()
+                return
+            }
+        }
+        if (intent?.action == com.hapiptube.app.data.sources.OpenPlayerInbox.ACTION) {
+            com.hapiptube.app.data.sources.OpenPlayerInbox.request()
+            return
+        }
         val link = when (intent?.action) {
             Intent.ACTION_SEND -> LinkExtractor.firstUrl(intent.getStringExtra(Intent.EXTRA_TEXT))
             // Any app can send a VIEW intent with any scheme (file:, content:, intent:...): only web links are accepted.
@@ -149,7 +166,17 @@ class MainActivity : ComponentActivity() {
             else -> null
         }
         if (link != null) SharedLinkInbox.offer(link)
+        if (intent?.action == com.hapiptube.app.data.download.DownloadNotifications.ACTION_OPEN_DOWNLOADS) {
+            com.hapiptube.app.data.sources.OpenDownloadsInbox.request()
+        }
     }
+
+    /** Best-effort file name for a content Uri (shown as the title); null when the provider does not say. */
+    private fun displayNameOf(uri: android.net.Uri): String? = try {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: uri.lastPathSegment
+    } catch (e: Exception) { uri.lastPathSegment }
 
     private fun requestLegacyStoragePermissionIfNeeded() {
         if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return

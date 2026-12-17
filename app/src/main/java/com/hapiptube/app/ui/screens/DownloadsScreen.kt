@@ -1,5 +1,7 @@
 package com.hapiptube.app.ui.screens
 
+import com.hapiptube.app.ui.design.HapipButton
+
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -94,7 +96,7 @@ fun DownloadsScreen(onPlayStarted: () -> Unit) {
         scope.launch {
             try {
                 var last: DownloadRepository.EnqueueResult? = null
-                list.map { it.sourceUrl }.distinct().forEach { last = repository.enqueueFromUrl(it, mediaType, null) }
+                list.map { it.sourceUrl }.distinct().forEach { last = repository.enqueueFromUrl(it, mediaType, null, allowDuplicate = true) }
                 message = if (list.size == 1 && last != null) enqueueMessage(last!!) else "أُضيف ${list.size} إلى قائمة التنزيل"
             } catch (e: Exception) {
                 message = "تعذّرت إعادة التنزيل"
@@ -183,7 +185,7 @@ fun DownloadsScreen(onPlayStarted: () -> Unit) {
             }
         }
         if (!selecting) {
-            Button(
+            HapipButton(
                 onClick = { pasteLastLink() },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = if (design.nav != NavStyle.CLASSIC_BAR) 100.dp else 12.dp).fillMaxWidth()
             ) { Text("تنزيل آخر رابط منسوخ") }
@@ -200,10 +202,10 @@ fun DownloadsScreen(onPlayStarted: () -> Unit) {
         if (done) {
             item("تشغيل") { connection.play(listOf(t), 0); onPlayStarted() }
             item("فتح في مشغّل آخر") {
-                try { context.startActivity(LibraryFiles.viewIntent(t.destinationUri!!, t.mediaType)) } catch (e: Exception) { message = "لا يوجد تطبيق يفتح هذا الملف" }
+                try { context.startActivity(LibraryFiles.viewIntent(context, t.destinationUri!!, t.mediaType)) } catch (e: Exception) { message = "لا يوجد تطبيق يفتح هذا الملف" }
             }
             item("مشاركة الملف") {
-                try { context.startActivity(LibraryFiles.shareIntent(t.destinationUri!!, t.mediaType)) } catch (e: Exception) { message = "تعذّرت المشاركة" }
+                try { context.startActivity(LibraryFiles.shareIntent(context, t.destinationUri!!, t.mediaType)) } catch (e: Exception) { message = "تعذّرت المشاركة" }
             }
             item("فتح مجلد التنزيل") {
                 try {
@@ -292,6 +294,7 @@ private fun TaskCard(
                     statusLabel(task) + when (task.mediaType) {
                         "audio" -> " · MP3"
                         "audio_m4a" -> " · M4A"
+                        "audio_x" -> " · " + (task.outputFormat ?: "").uppercase()
                         else -> task.quality?.let { " · $it" } ?: ""
                     },
                     style = MaterialTheme.typography.bodySmall
@@ -360,6 +363,15 @@ private fun statusLabel(task: DownloadTaskEntity): String = when (task.status) {
     "Cancelled" -> "أُلغي"
     "Failed" -> "فشل" + when (task.errorCode) {
         "ExtractionFailed" -> " (تعذّر استخراج الرابط)"
+        "LoginRequired" -> " (الموقع يطلب تسجيل الدخول)"
+        "Private" -> " (المحتوى خاص)"
+        "GeoBlocked" -> " (غير متاح في بلدك)"
+        "Unavailable" -> " (الفيديو غير متاح أو حُذف)"
+        "RateLimited" -> " (الموقع رفض الطلبات مؤقتًا، حاول لاحقًا)"
+        "EngineBroken" -> " (الموقع غيّر طريقته، حدّث المحرك من الإعدادات)"
+        "EngineMissing" -> " (المحرك العالمي غير متاح على هذا الجهاز)"
+        "UnsupportedLink" -> " (الرابط لا يحتوي فيديو)"
+        "IsPlaylist" -> " (الرابط قائمة، الصقه مرة أخرى وسيُنزَّل كقائمة)"
         "EncodingFailed" -> " (فشل تحويل MP3)"
         "Mp3Unavailable" -> " (ترميز MP3 غير متاح على هذا الجهاز، نزّل الصوت الأصلي M4A)"
         "NoMatchingStream" -> " (لا توجد جودة مناسبة لهاتفك لهذا الرابط)"
